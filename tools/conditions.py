@@ -24,18 +24,30 @@ def score_fields(score):
     return values
 
 
-def complete_bars(score):
-    """Truncate an unfinished generation at a bar outside comments and annotations."""
-    key = re.search(r"^K:.*\n", score, re.M)
-    if not key:
-        return ""
-    body = score[key.end():]
-    music = re.sub(r'^[ \t]*[A-Za-z]:.*$|"[^"\n]*"|%.*$', lambda m: " "*len(m[0]), body, flags=re.M)
+def key_pitch(key):
+    match = re.fullmatch(r"([A-Ga-g])([#♯b♭]?)\s*(major|maj|minor|min|m)?", key.strip())
+    if not match:
+        raise ValueError("expected a major or minor key such as D minor or B♭ major")
+    note, accidental, mode = match.groups()
+    pitch = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)[note.upper()]
+    pitch += 1 if accidental in ("#", "♯") else -1 if accidental in ("b", "♭") else 0
+    return pitch % 12, mode in ("minor", "min", "m")
+
+
+def complete_bars(score, *, suffix=False):
+    """Truncate at the last music barline outside comments and annotations."""
+    start = 0
+    if not suffix:
+        key = re.search(r"^K:.*\n", score, re.M)
+        if not key:
+            return ""
+        start = key.end()
+    music = re.sub(r'^[ \t]*[A-Za-z]:.*$|"[^"\n]*"|%.*$',
+                   lambda match: " "*len(match[0]), score[start:], flags=re.M)
     bars = list(re.finditer(r":?\|[\]|:]?", music))
     if not bars or not re.search("[A-Ga-gzZ]", music[:bars[-1].end()]):
         return ""
-    return score[:key.end()+bars[-1].end()]
-
+    return score[:start + bars[-1].end()]
 
 
 def chat_prompt(caption, lyrics, abc):

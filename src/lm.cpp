@@ -1,5 +1,5 @@
-#include "flash_lm.h"
-#include "sampling.h"
+#include "sample.h"
+#include <stdexcept>
 #include <fstream>
 #include <iostream>
 
@@ -13,12 +13,9 @@ int main(int argc, char **argv) try {
     if (!music && stage != "plan" && stage != "abc")
         throw std::runtime_error("invalid stage");
     int limit = std::stoi(argv[5]), batch = std::stoi(argv[7]);
-    std::mt19937 rng(static_cast<uint32_t>(std::stoul(argv[6])));
-    Sampling cfg = music             ? Sampling{1, .95f, 1.2f, 100, 50}
-                   : stage == "plan" ? Sampling{1, .9f, 1, 30, 0}
-                                     : Sampling{.7f, .9f, 1.005f, 30, 100};
-    cfg.temperature = std::stof(argv[8]);
-    if (!(cfg.temperature >= 0 && cfg.temperature <= 10) || limit < 0 || limit > 15000 || batch < 1 ||
+    auto seed = static_cast<uint32_t>(std::stoul(argv[6]));
+    float temperature = std::stof(argv[8]);
+    if (!(temperature >= 0 && temperature <= 10) || limit < 0 || limit > 15000 || batch < 1 ||
         batch > 512)
         throw std::runtime_error("invalid sampling parameters");
     std::ifstream in(argv[2], std::ios::binary);
@@ -30,39 +27,15 @@ int main(int argc, char **argv) try {
     if (!in.read(reinterpret_cast<char *>(ids.data()), size * 4) ||
         !in.read(reinterpret_cast<char *>(noise.data()), noise.size() * 4))
         throw std::runtime_error("truncated request");
-    FlashLM lm(argv[1], size + limit);
-    auto head = music ? Output::MusicLogits : Output::TextLogits;
-    std::vector<float> scores;
-    for (int i = 0; i < size; i += batch) {
-        int n = std::min(size - i, batch);
-        scores =
-            lm.forward(ids.data() + i, noise.data() + 2048 * i, n, i + n == size ? head : Output::Prefill);
-    }
+    auto result = sample_tokens(argv[1], stage, ids.data(), noise.data(), size, limit,
+                                seed, batch, temperature);
     std::ofstream out(argv[3], std::ios::binary);
     if (!out)
         throw std::runtime_error("cannot open LM output");
     if (!limit)
-        out.write(reinterpret_cast<char *>(scores.data()), scores.size() * 4);
-    std::vector<int> history;
-    for (int i = 0; i < limit; i++) {
-        if (!music)
-            scores.resize(stage == "abc" ? 248044 : music_base);
-        int32_t id = cfg.draw(std::move(scores), history, rng);
-        if (music && id >= music_count)
-            break;
-        history.push_back(id);
-        out.write(reinterpret_cast<char *>(&id), 4);
-        if (!music && (id == 248044 || id == 248046 || (stage == "plan" && id == 248069)))
-            break;
-        if (stage == "abc" && history.size() >= 3 && history[history.size() - 3] == 510 &&
-            history[history.size() - 2] == 13290 && id == 29)
-            break;
-        if (i + 1 == limit)
-            break;
-        if (music)
-            id += music_base;
-        scores = lm.forward(&id, noise.data() + 2048 * (size + i), 1, head);
-    }
+        out.write(reinterpret_cast<char *>(result.logits.data()), result.logits.size() * 4);
+    else
+        out.write(reinterpret_cast<char *>(result.ids.data()), result.ids.size() * 4);
     out.close();
     if (!out)
         throw std::runtime_error("cannot write LM output");

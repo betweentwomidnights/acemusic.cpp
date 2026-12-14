@@ -22,12 +22,11 @@ if ($LASTEXITCODE) { throw "CMake build failed" }
 & ctest --test-dir $build -C Release --output-on-failure
 if ($LASTEXITCODE) { throw "CTest failed" }
 
-$bin = Join-Path $package 'build/bin/Release'
-New-Item -ItemType Directory -Path $bin -Force | Out-Null
-Copy-Item "$build/bin/Release/*.dll" $bin
-foreach ($name in 'lm','condition','flow','decode') {
-    Copy-Item "$build/bin/Release/acemusic-$name.exe" $bin
-}
+& cmake --install $build --config Release --prefix $package
+if ($LASTEXITCODE) { throw "CMake install failed" }
+$bin = Join-Path $package 'bin'
+# Runtime-loaded CPU variants may live beside the build executables.
+Copy-Item "$build/bin/Release/*.dll" $bin -Force
 foreach ($name in 'ggml-cuda.dll','cublas64_12.dll','cublasLt64_12.dll','cudart64_12.dll') {
     Copy-Item (Join-Path $PrebuiltCuda $name) $bin
 }
@@ -38,3 +37,5 @@ Copy-Item ggml/LICENSE (Join-Path $package 'GGML-LICENSE')
 Copy-Item examples $package -Recurse
 New-Item -ItemType Directory -Path "$package/tools" | Out-Null
 Copy-Item tools/*.py,tools/requirements.txt "$package/tools"
+& "$bin/acemusic-score.exe" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 1) { throw "Packaged CLI did not launch" }

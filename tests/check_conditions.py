@@ -16,3 +16,6 @@ prompt, lyric, lang = dit_text(dict(meta, duration=8.2), "Jazz", "")
 assert "- duration: 9 seconds\n<|endoftext|>\n" in prompt
 assert lang == "zxx" and lyric.startswith("# Languages\nzxx\n")
 assert dit_text(dict(meta, duration=4, language="es"), "Jazz", "hola")[2] == "es"
+
+assert complete_bars('V: Ins\n"Cm"=C16|G % |', suffix=True).endswith('=C16|')
+assert not complete_bars('V: Ins\n% outro |', suffix=True)

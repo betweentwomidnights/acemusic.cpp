@@ -1,6 +1,7 @@
-# Manual preview only. No release is created or edited.
-name: Windows package preview
+name: Release packages
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       rebuild_ggml_cuda:
@@ -116,6 +117,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Fetch ggml-cuda
         uses: actions/download-artifact@v4
         with:
@@ -138,8 +142,68 @@ jobs:
       - name: Build CLI tools with the prebuilt CUDA backend
         shell: pwsh
         run: ./ci/package-windows.ps1 -PrebuiltCuda ggml-cuda-bundle
+      - name: Archive Windows package
+        shell: pwsh
+        run: Compress-Archive -Path build-preview/package/* -DestinationPath acemusic-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: acemusic-windows-x64-preview
-          path: build-preview/package/
+          name: acemusic-windows-x64
+          path: acemusic-windows-x64.zip
           if-no-files-found: error
+
+  posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x64
+            metal: 'OFF'
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            metal: 'OFF'
+          - runner: macos-15
+            platform: macos-arm64
+            metal: 'ON'
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and archive
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          METAL: ${{ matrix.metal }}
+        run: bash ci/package-posix.sh "$PLATFORM" "$METAL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acemusic-${{ matrix.platform }}
+          path: acemusic-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, posix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: acemusic-*
+          merge-multiple: true
+          path: packages
+      - name: Publish tag assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd packages && sha256sum ./*.zip ./*.tar.gz > SHA256SUMS)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
