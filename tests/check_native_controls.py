@@ -46,3 +46,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert abs(pcm[1919] - pcm[1920]) < 20
     assert pcm[1920] > pcm[2159] > pcm[2399]
     assert -10000 <= pcm[2400] <= -9998 and pcm[-1] == pcm[2400]
+
+    # Gain match scales the restored source to the render's level over the restored span.
+    quiet = root/"quiet.wav"
+    make_wav(quiet, 48000, -5000, 4800)
+    for flags, level in (([], 5000), (["--no-gain-match"], 10000)):
+        subprocess.run([sys.argv[2], "--restore", source, quiet, restored, "10", "50", *flags], check=True)
+        with wave.open(str(restored), "rb") as output:
+            pcm = array.array("h", output.readframes(output.getnframes()))
+        assert level - 10 <= pcm[100] <= level + 10, (flags, pcm[100])
+        assert -5000 <= pcm[2400] <= -4998

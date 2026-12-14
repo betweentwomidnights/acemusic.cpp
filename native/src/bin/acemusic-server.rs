@@ -131,6 +131,15 @@ fn setup(opts: &Options, bin: &Path, route: &str, payload: &Value, root: &Path) 
                 }
                 if payload["keep_reconstructed_opening"] == true {
                     cmd.arg("--keep-reconstructed-opening");
+                } else {
+                    if payload["gain_match"] == false {
+                        cmd.arg("--no-gain-match");
+                    }
+                    if let Some(ms) = payload.get("crossfade_ms") {
+                        let ms = ms.as_f64().filter(|ms| (0.0..=1000.0).contains(ms));
+                        cmd.arg("--crossfade-ms")
+                            .arg(ms.context("crossfade_ms must be 0 to 1000")?.to_string());
+                    }
                 }
             } else {
                 for (key, filename, flag) in [

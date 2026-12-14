@@ -82,6 +82,12 @@ struct Options {
     restore_source: Option<PathBuf>,
     #[arg(long, conflicts_with = "restore_source")]
     keep_reconstructed_opening: bool,
+    /// Equal-power crossfade, in milliseconds, ending where the restored source stops
+    #[arg(long, default_value_t = 30.0, conflicts_with = "keep_reconstructed_opening")]
+    crossfade_ms: f64,
+    /// Restore the source at its own level instead of matching the decoded opening's RMS
+    #[arg(long, conflicts_with = "keep_reconstructed_opening")]
+    no_gain_match: bool,
     #[arg(long, requires_all = ["cover", "transcriber", "transcription_model"])]
     transcribe_only: bool,
     #[arg(long, requires = "audio_prefix_latents")]
@@ -825,34 +831,32 @@ fn main() -> Result<()> {
     } else {
         opts.restore_source.as_ref().or(opts.audio_from.as_ref())
     };
-    let decoded = if source.is_some() {
-        opts.out.join("reconstructed.wav")
-    } else {
-        output.clone()
-    };
-    run(
-        &bin,
-        "decode",
-        &[
-            os(opts.models.join("decoder.gguf")),
-            os(latents),
-            os(&decoded),
-        ],
-    )?;
+    // Restore the source inside the decoder, before its output gain, so the seam gets the same
+    // gain as the audio on both sides of it.
+    let mut decode = vec![
+        os(opts.models.join("decoder.gguf")),
+        os(latents),
+        os(&output),
+    ];
     if let Some(source) = source {
-        run(
-            &bin,
-            "splice",
-            &[
-                os("--restore"),
-                os(source),
-                os(decoded),
-                os(&output),
-                os("30"),
-                os((prefix_frames * 40).to_string()),
-            ],
-        )?;
+        ensure!(
+            opts.crossfade_ms.is_finite() && (0.0..=1000.0).contains(&opts.crossfade_ms),
+            "--crossfade-ms must be between 0 and 1000"
+        );
+        decode.extend([
+            os("--restore"),
+            os(source),
+            os((prefix_frames * 40).to_string()),
+            os("--crossfade-ms"),
+            os(opts.crossfade_ms.to_string()),
+            os("--reconstructed"),
+            os(opts.out.join("reconstructed.wav")),
+        ]);
+        if opts.no_gain_match {
+            decode.push(os("--no-gain-match"));
+        }
     }
+    run(&bin, "decode", &decode)?;
     println!("{}", output.display());
     Ok(())
 }

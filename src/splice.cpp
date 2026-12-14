@@ -1,5 +1,6 @@
 #include "wav.h"
 #include "resample.h"
+#include "restore.h"
 #include <iostream>
 #include <limits>
 
@@ -13,30 +14,20 @@ int frames_for_ms(const char* value, int rate, int limit) {
 }
 
 int restore(const char* source_path, const char* render_path, const char* output,
-            const char* fade_ms, const char* end_ms) {
+            const char* fade_ms, const char* end_ms, bool gain_match) {
     int source_frames, source_channels, source_rate, frames, channels, rate;
     const auto source = acemusic::read_wav_planar(source_path, source_frames, source_channels, source_rate);
     auto render = acemusic::read_wav_planar(render_path, frames, channels, rate);
-    if (source_channels > 2 || channels > 2 || (source_channels == 2 && channels == 1))
-        throw std::runtime_error("expected a compatible mono or stereo render");
-    const auto source_limit = std::llround(double(source_frames) * rate / source_rate);
+    if (source_channels > 2 || channels > 2)
+        throw std::runtime_error("expected mono or stereo WAVs");
     const int end = frames_for_ms(end_ms, rate, frames - 1);
-    if (!end || end > source_limit) throw std::runtime_error("invalid restored source duration");
-    const int fade = std::min(frames_for_ms(fade_ms, rate, frames), end / 2);
-    const int start = end - fade;
-    const double half_pi = std::acos(-1.) / 2;
-    for (int channel = 0; channel < channels; ++channel) {
-        const auto* plane = source.data() + static_cast<size_t>(channel % source_channels) * source_frames;
-        auto restored = acemusic::resample_audio(std::vector<float>(plane, plane + source_frames), source_rate, rate);
-        auto* dst = render.data() + static_cast<size_t>(channel) * frames;
-        std::copy_n(restored.data(), start, dst);
-        for (int i = 0; i < fade; ++i) {
-            const double angle = fade == 1 ? half_pi : half_pi * i / (fade - 1);
-            const int frame = start + i;
-            dst[frame] = std::clamp(static_cast<float>(std::cos(angle) * restored[frame] +
-                                                      std::sin(angle) * dst[frame]), -1.f, 1.f);
-        }
-    }
+    if (!end) throw std::runtime_error("invalid restored source duration");
+    acemusic::RestoreParams params;
+    params.crossfade_seconds = frames_for_ms(fade_ms, rate, frames) / double(rate);
+    params.gain_match = gain_match;
+    acemusic::restore_source(render, frames, channels, rate, source.data(), source_frames,
+                             source_channels, source_rate, end, params);
+    acemusic::normalize_peak(render, "splice");
     acemusic::write_wav_planar(output, render.data(), frames, channels, rate);
     return 0;
 }
@@ -44,9 +35,10 @@ int restore(const char* source_path, const char* render_path, const char* output
 
 int main(int argc, char** argv) try {
     if (argc >= 2 && std::string(argv[1]) == "--restore") {
-        if (argc != 7)
-            throw std::runtime_error("usage: acemusic-splice --restore source.wav render.wav output.wav fade-ms prefix-end-ms");
-        return restore(argv[2], argv[3], argv[4], argv[5], argv[6]);
+        const bool gain_match = !(argc == 8 && std::string(argv[7]) == "--no-gain-match");
+        if (argc != 7 && gain_match)
+            throw std::runtime_error("usage: acemusic-splice --restore source.wav render.wav output.wav fade-ms prefix-end-ms [--no-gain-match]");
+        return restore(argv[2], argv[3], argv[4], argv[5], argv[6], gain_match);
     }
     if (argc != 5 && argc != 6)
         throw std::runtime_error("usage: acemusic-splice source.wav extension.wav output.wav fade-ms [source-end-ms]");

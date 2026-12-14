@@ -69,13 +69,6 @@ std::vector<float> acemusic::decode_pcm(const std::string& path, const std::vect
     }
     if(std::any_of(pcm.begin(),pcm.end(),[](float x){return !std::isfinite(x);}))
         throw std::runtime_error("nonfinite PCM");
-    // Apply a single gain to the whole stereo take before PCM16 conversion.
-    float peak=0;
-    for (float x:pcm) peak=std::max(peak,std::abs(x));
-    if (peak>1.f) {
-        float gain=0.98f/peak;
-        fprintf(stderr,"[decoder] peak %.4f, stereo gain %.4f\n",peak,gain);
-        for (float &x:pcm) x*=gain;
-    }
+    // Unnormalized: callers restore any source opening first, then apply one output gain.
     return pcm;
 }

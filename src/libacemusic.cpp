@@ -1,9 +1,11 @@
 #include "acemusic/c_api_v1.h"
 #include "flash_lm.h"
 #include "render.h"
+#include "restore.h"
 #include "sample.h"
 #include <random>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -23,6 +25,8 @@ void ACEMUSIC_CALL init(acemusic_render_request_v1* request) {
     request->size = sizeof(*request);
     request->steps = 15;
     request->seed = 42;
+    request->crossfade_seconds = 0.03f;
+    request->gain_match = 1;
 }
 
 void ACEMUSIC_CALL free_audio(acemusic_audio_v1* audio) {
@@ -43,15 +47,30 @@ int32_t ACEMUSIC_CALL render(const acemusic_render_request_v1* request, acemusic
     if (out) *out = nullptr;
     set_error(error, "");
     try {
-        if (!out || !request || request->size < sizeof(*request))
+        if (!out || !request || request->size < ACEMUSIC_RENDER_REQUEST_V1_MIN_SIZE)
             throw std::invalid_argument("invalid render request");
-        const auto& r = *request;
+        // Copy only what the caller's struct holds; older, shorter requests restore nothing.
+        acemusic_render_request_v1 r{};
+        std::memcpy(&r, request, std::min<size_t>(request->size, sizeof(r)));
+        if (request->size < sizeof(r)) {
+            r.source_samples = nullptr;
+            r.crossfade_seconds = 0.03f;
+            r.gain_match = 1;
+        }
         if (!r.models_dir || !*r.models_dir || !r.steps || r.steps > 1000 ||
             r.prefix_frames >= r.music_count || (r.prefix_frames && !r.prefix_latents))
             throw std::invalid_argument("invalid model directory, solver steps or latent prefix");
         validate_ids(r.prompt_ids, r.prompt_count, 512, 248320);
         validate_ids(r.lyric_ids, r.lyric_count, 2048, 248320);
         validate_ids(r.music_ids, r.music_count, 15000, 32768);
+        if (r.source_samples &&
+            (!r.prefix_frames || !r.source_frames || r.source_frames > 48000ull * 600 ||
+             r.source_channels < 1 || r.source_channels > 2 || r.source_rate < 8000 ||
+             r.source_rate > 384000 || !std::isfinite(r.crossfade_seconds) ||
+             r.crossfade_seconds < 0 || r.crossfade_seconds > 1 ||
+             std::any_of(r.source_samples, r.source_samples + r.source_frames * r.source_channels,
+                         [](float x) { return !std::isfinite(x); })))
+            throw std::invalid_argument("invalid source restoration");
         acemusic::StageProgress progress = [&](const char* stage, uint32_t current, uint32_t total) {
             if (r.progress && r.progress(r.user, stage, current, total)) throw Cancelled{};
         };
@@ -83,6 +102,17 @@ int32_t ACEMUSIC_CALL render(const acemusic_render_request_v1* request, acemusic
         }
         auto latent = acemusic::render_flow(dit, std::move(text), music, r.seed, r.steps, true, prefix, progress);
         auto pcm = acemusic::decode_pcm((model_dir / "decoder.gguf").u8string(), latent, progress);
+        const int frames = static_cast<int>(pcm.size() / 2);
+        if (r.source_samples) {
+            acemusic::RestoreParams params;
+            params.crossfade_seconds = r.crossfade_seconds;
+            params.gain_match = r.gain_match != 0;
+            acemusic::restore_source(pcm, frames, 2, 48000, r.source_samples,
+                                     static_cast<int>(r.source_frames), static_cast<int>(r.source_channels),
+                                     static_cast<int>(r.source_rate),
+                                     static_cast<long long>(r.prefix_frames) * 1920, params);
+        }
+        acemusic::normalize_peak(pcm, "decoder");
         auto audio = std::make_unique<acemusic_audio_v1>();
         auto samples = std::make_unique<float[]>(pcm.size());
         std::copy(pcm.begin(), pcm.end(), samples.get());
