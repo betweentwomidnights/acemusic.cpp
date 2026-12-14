@@ -39,3 +39,5 @@ New-Item -ItemType Directory -Path "$package/tools" | Out-Null
 Copy-Item tools/*.py,tools/requirements.txt "$package/tools"
 & "$bin/acemusic-score.exe" 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 1) { throw "Packaged CLI did not launch" }
+# The usage exit is expected. Clear it so the Actions pwsh wrapper does not fail the step.
+$global:LASTEXITCODE = 0
