@@ -166,6 +166,11 @@ jobs:
             platform: macos-arm64
             metal: 'ON'
     runs-on: ${{ matrix.runner }}
+    env:
+      # A tag build is published, so its macOS package must be signed and notarized.
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      # Whether the Developer ID and notary secrets exist, without exposing them to every step.
+      HAVE_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_NOTARY_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,11 +178,64 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      # A release must be signed and notarized; a branch dry run signs when it can.
+      - name: Require signing for a release
+        if: runner.os == 'macOS' && env.TAG != '' && env.HAVE_SIGNING != 'true'
+        run: |
+          echo "release builds need the MACOS_CERT_* and APPLE_* secrets"
+          exit 1
+
+      # The Developer ID identity goes into a throwaway keychain that only codesign may
+      # use, and the keychain and key files are deleted when the job ends.
+      - name: Import the Developer ID certificate
+        if: runner.os == 'macOS' && env.HAVE_SIGNING == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          keychain="$RUNNER_TEMP/acemusic-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          # The search list as it was, for the cleanup step to restore.
+          security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "$RUNNER_TEMP/keychains-before"
+          security list-keychains -d user -s "$keychain" $(cat "$RUNNER_TEMP/keychains-before")
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | grep "Developer ID Application" | grep "($APPLE_TEAM_ID)" | head -1 | awk '{print $2}')"
+          [ -n "$identity" ] || { echo "no Developer ID Application identity for team $APPLE_TEAM_ID in the certificate"; exit 1; }
+          printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "ACEMUSIC_SIGN_IDENTITY=$identity"
+            echo "ACEMUSIC_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "ACEMUSIC_NOTARY_KEY_ID=$APPLE_NOTARY_KEY_ID"
+            echo "ACEMUSIC_NOTARY_ISSUER=$APPLE_NOTARY_ISSUER_ID"
+          } >> "$GITHUB_ENV"
+
       - name: Build and archive
         env:
           PLATFORM: ${{ matrix.platform }}
           METAL: ${{ matrix.metal }}
+          ACEMUSIC_REQUIRE_SIGNING: ${{ runner.os == 'macOS' && env.TAG != '' && '1' || '0' }}
         run: bash ci/package-posix.sh "$PLATFORM" "$METAL"
+
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [ -s "$RUNNER_TEMP/keychains-before" ]; then
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before") || true
+          fi
+          security delete-keychain "$RUNNER_TEMP/acemusic-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/keychains-before"
       - uses: actions/upload-artifact@v4
         with:
           name: acemusic-${{ matrix.platform }}
