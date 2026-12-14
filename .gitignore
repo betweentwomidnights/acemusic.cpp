@@ -1,0 +1,13 @@
+build*/
+models/
+refs/
+__pycache__/
+*.gguf
+build-*.log
+.venv/
+runs/
+ggml-cuda-bundle/
+*.wav
+*.mid
+*.f32
+*.i32
