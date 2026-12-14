@@ -7,14 +7,18 @@ build="build-release-$platform"
 package="$build/package"
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
     -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DACEMUSIC_METAL="$metal" \
-    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON
+    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 cmake --install "$build" --prefix "$package"
+cargo build --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust"
+cargo test --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust"
+for tool in acemusic-generate acemusic-encode-latents acemusic-convert-translator acemusic-server acemusic-download-models; do
+    cp "$build/rust/release/$tool" "$package/bin/"
+done
+"$package/bin/acemusic-generate" --help >/dev/null
 cp README.md LICENSE NOTICE models.sh "$package/"
 cp ggml/LICENSE "$package/GGML-LICENSE"
-mkdir -p "$package/tools"
-cp tools/*.py tools/requirements.txt "$package/tools/"
 cp -R examples "$package/"
 # Verify the installed loader paths with an actual GGML-linked executable.
 set +e

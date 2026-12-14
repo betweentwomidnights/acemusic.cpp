@@ -35,3 +35,14 @@ with tempfile.TemporaryDirectory() as temp:
         pcm = array.array("h", output.readframes(output.getnframes()))
     assert 9998 <= pcm[0] <= 10000 and -10000 <= pcm[-1] <= -9998
     assert pcm[1919] > pcm[1920] > pcm[2159] > pcm[2399] > pcm[2400]
+
+    restored = root/"restored.wav"
+    subprocess.run([sys.argv[2], "--restore", source, tail, restored, "10", "50"], check=True)
+    with wave.open(str(restored), "rb") as output:
+        assert output.getframerate() == 48000
+        assert output.getnframes() == 4800
+        pcm = array.array("h", output.readframes(output.getnframes()))
+    assert 9990 <= pcm[100] <= 10010
+    assert abs(pcm[1919] - pcm[1920]) < 20
+    assert pcm[1920] > pcm[2159] > pcm[2399]
+    assert -10000 <= pcm[2400] <= -9998 and pcm[-1] == pcm[2400]
