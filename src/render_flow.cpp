@@ -1,0 +1,67 @@
+#include "flow.h"
+#include "flow_solver.h"
+#include "render.h"
+#include <chrono>
+
+std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
+                                       const Floats& music, uint64_t seed, int steps,
+                                       bool ab3, const Floats& prefix,
+                                       const StageProgress& progress) {
+    const int total = static_cast<int>(music.size() / 2048);
+    // Respect an explicit user override. TF32 rounding compounds across flow steps.
+    if (!std::getenv("GGML_CUDA_TF32")) {
+#ifdef _WIN32
+        _putenv_s("GGML_CUDA_TF32", "0");
+#else
+        setenv("GGML_CUDA_TF32", "0", 0);
+#endif
+    }
+    FlashFlow flow(model.c_str());
+    auto start = std::chrono::steady_clock::now();
+    int windows = 0;
+    Floats result(total * 128);
+    if (prefix.size() % 128 || prefix.size() >= result.size())
+        throw std::runtime_error("invalid latent prefix length");
+    const int prefix_frames = static_cast<int>(prefix.size() / 128);
+    std::copy(prefix.begin(), prefix.end(), result.begin());
+    // First window establishes context. Each following window keeps 240
+    // frames fixed, revisits the last 16, then generates up to 512 new ones.
+    for (int done = prefix_frames; done < total;) {
+        if (progress) progress("flow", done, total);
+        int overlap = std::min(done, 256);
+        int begin = done - overlap;
+        int end = std::min(total, done + (done ? 512 : 256));
+        int redo = done == prefix_frames ? 0 : std::min(16, overlap);
+        int locked = overlap - redo;
+        Floats codes(music.begin() + begin * 2048, music.begin() + end * 2048);
+        flow.prepare(text, codes);
+        auto noise = flow_noise(end - begin, seed);
+        auto previous = result.begin() + begin * 128;
+        auto predict = [&](Floats &x, float t) {
+            // The solver never mixes positions. Overwrite locked rows at
+            // every evaluation, including the initial midpoint prediction.
+            for (int k = 0; k < locked * 128; k++)
+                x[k] = (1 - t) * previous[k] + t * noise[k];
+            return flow(x, t);
+        };
+        auto window = solve_flow(predict, noise, steps, ab3);
+        for (int j = 0; j < redo; j++) {
+            float alpha = float(j) / (redo - 1);
+            for (int k = (locked + j) * 128; k < (locked + j + 1) * 128; k++)
+                previous[k] += (window[k] - previous[k]) * alpha;
+        }
+        std::copy(window.begin() + overlap * 128, window.end(), result.begin() + done * 128);
+        done = end;
+        windows++;
+    }
+    double sum = 0;
+    for (float x : result)
+        sum += double(x) * x;
+    if (!std::isfinite(sum))
+        throw std::runtime_error("nonfinite output");
+    fprintf(stderr, "[flow] %d evaluations, %.2f seconds, latent RMS %.5f\n",
+            windows * (steps + (ab3)),
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(),
+            std::sqrt(sum / result.size()));
+    return result;
+}

@@ -23,9 +23,10 @@ def executable(name, directory):
     raise FileNotFoundError(f"Cannot locate {name}. Supply --yue2-bin.")
 
 
-def transcribe(a):
-    if not a.cover.is_file():
-        raise FileNotFoundError(a.cover)
+def transcribe(a, audio=None):
+    audio = a.cover if audio is None else audio
+    if not audio.is_file():
+        raise FileNotFoundError(audio)
     root = Path(os.environ.get("YUE2_MODELS_DIR") or Path(__file__).resolve().parents[2]/"yue2.cpp/models")
     model = a.transcription_model
     if model is None:
@@ -35,7 +36,7 @@ def transcribe(a):
     if not model or not model.is_file():
         raise FileNotFoundError("Supply --transcription-model with the SheetSage2 GGUF from YuE2")
     abc, events = a.out/"transcription.abc", a.out/"events.json"
-    subprocess.run([executable("yue2-transcribe", a.yue2_bin), "--model", model, "--audio", a.cover,
+    subprocess.run([executable("yue2-transcribe", a.yue2_bin), "--model", model, "--audio", audio,
                     "--output", abc, "--full", "--events", events, "--midi", a.out/"transcription.mid"], check=True)
     metadata = json.loads(events.read_text(encoding="utf8"))
     if a.seconds is None:

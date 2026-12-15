@@ -1,6 +1,6 @@
 # acemusic.cpp
 
-Native C++17 / GGML implementation in progress for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
+Native C++17 / GGML runtime with a Rust command-line driver and HTTP server for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
 
 Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community License Agreement and Acceptable Use Policy](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE), including attribution requirements and the separate terms for music generation services, before deploying or redistributing the model.
 
@@ -10,24 +10,24 @@ Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community Licens
 git submodule update --init --recursive
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
+cargo build --release --locked --manifest-path native/Cargo.toml
 ```
 
-For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. Other backend toggles are untested.
+For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. For Vulkan, configure with `-DACEMUSIC_VULKAN=ON` and select `ACEMUSIC_DEVICE=Vulkan0`. Vulkan builds require the Vulkan headers and loader, glslc, and SPIR-V Headers.
 
 ## Download the models
 
-Use Python 3.11 in a virtual environment. Install the driver dependencies and download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF).
+Download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF) with the packaged downloader. It requires curl.
 
 ```sh
-python -m pip install -r tools/requirements.txt
-python tools/download_models.py
+bin/acemusic-download-models
 ```
 
 The equivalent launchers are `models.cmd` and `./models.sh`. The downloader checks a pinned SHA-256 manifest before installing weights and tokenizers. Use `--dry-run` to list files, `--stage decoder` for one component, or `--models-dir` for another folder. A different existing file is preserved unless you pass `--replace`. Keep the supplied LICENSE and NOTICE with the models.
 
 ## Convert directly from the original checkpoint
 
-Review the [weight license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE) before using or distributing checkpoints. The MIT license here applies to this project's code. Weights, reference source and build products stay outside version control.
+The optional source-tree conversion and reference tests use Python. These tools are excluded from the native release packages. Review the [weight license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE) before using or distributing checkpoints. The MIT license here applies to this project's code. Weights, reference source and build products stay outside version control.
 
 ```sh
 python -m pip install -r tools/requirements.txt
@@ -47,48 +47,58 @@ The driver runs each stage in its own process. The flow loader skips the text to
 
 ## Generate a WAV
 
-From the repository root with the Python environment active, run the four-bar example on a Windows CUDA build. Use a new output directory each time.
+The packaged driver looks for the inference stages next to itself. For a source build, run `native/target/release/acemusic-generate` and pass `--bin build/bin` on a single-configuration build or `--bin build/bin/Release` on Windows.
 
 ```sh
-python tools/generate.py "Warm jazz trio with piano, brushed drums and upright bass" --score examples/after-hours.abc --seconds 8 --seed 37 --bin build-cuda/bin/Release --out runs/jazz --render
+bin/acemusic-generate "Warm jazz trio with piano, brushed drums and upright bass" \
+  --score examples/after-hours.abc --seconds 8 --seed 37 --out runs/jazz
 ```
 
-The result is `runs/jazz/output.wav`. The included ABC score requests 112 BPM in D minor. The raw eight-second test take measured approximately 109.4 BPM from its onsets. Score metadata guides generation and does not guarantee a DAW grid match. The renderer leaves the timing untouched.
-
-## Cover a WAV
-
-Install [YuE2](https://github.com/betweentwomidnights/yuey.cpp) with its native transcription CLI and SheetSage2 GGUF. Review the separate terms for [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and [MERT-v2](https://huggingface.co/m-a-p/MERT-v2-FullSong). The ACE Music download does not include those assets.
-
-```sh
-python tools/generate.py "Cinematic trip hop with cello and nylon guitar" --cover song.wav --yue2-bin ../yue2.cpp/build-cuda/bin/Release --bin build-cuda/bin/Release --out runs/remix --render
-```
-
-The driver finds a sibling `yue2.cpp` checkout by default. For a separate installation, put its binaries on PATH and set `YUE2_MODELS_DIR` or supply `--transcription-model` for the GGUF. The source stays local. Both engines use the same transcriber, so this path compares arrangements from a common score. It does not transfer the source waveform, singer identity or lyrics.
-
-- The driver saves `transcription.abc`, `transcription.mid` and `events.json`. Source duration and score headers supply the defaults. Inspect tempo and meter changes before syncing to a DAW.
-- Use `--transfer-melody` for instrumental covers to move vocal notes into the instrumental part with YuE2's planner. This requires the YuE2 generation assets under `YUE2_MODELS_DIR`. The resulting `instrumental.abc` can be used by either engine. For vocals, supply `--lyrics` and `--language` instead.
-- Use `--plan-only` for a first pass, edit the ABC, then pass it to `--score` with the saved `--plan`. Choose a new output folder for the second run.
+The included score requests 112 BPM in D minor. Score metadata guides generation. It does not enforce a DAW grid. Choose a new output directory per run.
 
 ## Plan and sample
 
-Run from the repository root with the Python environment active. PyTorch can use a CPU-only wheel. The Python driver handles tokenization, YAML, stage handoff and the seed-42 initial state table. GGML runs all learned layers. The native sampler uses a separate seed. Each stage runs in a fresh process to release device memory.
+- Use `--plan-only` to write `plan.yaml`, then pass it back with `--plan` to skip planning. The raw model plan is saved to `planner.txt`.
+- Use `--score` to follow a completed ABC score, `--score-prefix` to continue an ABC opening, or `--generate-score` to have Flash write a score. Add `--edit-score --bpm 112 --key "D minor"` to retime or transpose a compatible two-voice score.
+- Use `--lyrics lyrics.txt --language en` for vocals. The language code is needed when the plan does not identify the lyrics.
+- Use `--max-tokens 25` for a short sample or `--greedy` to disable random draws. The LM can stop before the requested duration.
+- The native driver uses a Rust RNG for the fixed initial LM noise. Exact seeded output can differ from the development Torch driver.
+
+## Cover or arrange from a WAV
+
+Install [YuE2](https://github.com/betweentwomidnights/yuey.cpp) with its native transcription CLI and SheetSage2 GGUF. Review the separate terms for [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and [MERT-v2](https://huggingface.co/m-a-p/MERT-v2-FullSong). The Flash model bundle does not include these assets.
 
 ```sh
-python tools/generate.py "Warm jazz trio with brushed drums" --bpm 112 --key "D minor" --meter 4 --seconds 8 --seed 37 --out runs/trio
-python tools/generate.py "Jazz piano trio" --score examples/after-hours.abc --seconds 8 --out runs/score
+bin/acemusic-generate "Develop this motif into cinematic trip-hop" --arrange-from opening.wav \
+  --transcriber /path/to/yue2-transcribe --transcription-model /path/to/sheetsage2.gguf \
+  --seconds 40 --out runs/arrangement
 ```
 
-Use a new output directory for each run. On Windows the default binary directory is `build/bin/Release`. Pass `--bin build-cuda/bin/Release` for a separate CUDA build. The single-configuration Linux default is `build/bin`.
+Use `--cover` for a new performance of the transcribed score. With `--arrange-from`, Flash preserves the transcribed opening as an ABC prefix and writes more bars. The generated WAV is a fresh performance from the beginning. The output includes the ABC and MIDI transcription, the events JSON, and the score used for the render.
 
-- Use `--lyrics lyrics.txt --language en` for vocals. The language code is needed when the plan does not identify the lyrics. Instrumentals use `zxx`.
-- Use `--plan-only` to inspect and edit `plan.yaml`, then pass `--plan runs/trio/plan.yaml` on a new run. The planner can produce malformed YAML. Its raw output is in `planner.txt`.
-- Use `--score` to follow an existing ABC file. Simple Q, M and K headers set quarter-note BPM, meter numerator and key. Explicit options override those fields in the plan and text conditioning. They leave the supplied notation unchanged. BPM is also given to the planner at the start. Key, meter and duration are applied before score and music sampling. Measure the result before relying on its timing or key.
-- Use `--generate-score` to have the model write ABC. The default ceiling is 8192 tokens. Short requests can produce repeated bars. Set `--max-score-tokens` to limit work. Unclosed scores are saved as `partial.abc` and trimmed to the last barline in `score.abc`. Check voice lengths before reusing a trimmed score.
-- Use `--max-tokens 25` for a short sampling check or `--greedy` to disable random draws. The music stage stops at EOS or the duration ceiling of 25 tokens per second, up to 600 seconds. The combined prefix and generation budget is 32768 tokens.
+## Continue from source audio
+
+The official Flash weights do not include waveform encoders. This path uses native ports of the optional HoppouAI [music tokenizer](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Audio-Tokenizer) and [latent translator](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Latent-Encoder), plus the native YuE2 VAE encoder and FFmpeg with libsoxr. Acquire the encoder checkpoints and the YuE2 VAE GGUF separately under their respective terms.
+
+```sh
+bin/acemusic-convert-translator --semantic-tokenizer flash-audiotok-v1.safetensors flash-tokenizer.gguf
+bin/acemusic-convert-translator flash-latent-translator-v1.safetensors flash-translator.gguf
+
+bin/acemusic-generate "Continue this groove with a stronger breakbeat" \
+  --audio-from opening.wav --semantic-model flash-tokenizer.gguf \
+  --vae-encoder /path/to/yue2-vae-encode --vae /path/to/yue2-vae.gguf \
+  --translator flash-translator.gguf --seconds 32 --out runs/continuation
+```
+
+Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues the encoded tokens and the DiT uses the source latents as fixed context. The decoder restores the source over the opening, with a 30 ms equal-power crossfade ending at the final encoded frame. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
+
+The YuE2 VAE uses CPU and four threads by default. Pass `--vae-device cuda` to the driver or server to use a CUDA-capable YuE2 build, `--vae-device vulkan` to use a Vulkan-capable YuE2 build, or pass `--vae-threads 12` to tune CPU encoding on a machine with enough cores. The Flash music tokenizer and latent translator still use CPU. The VAE subprocess disables CUDA TF32 for closer agreement with CPU. The CUDA VAE can still produce slightly different latents, so use the CPU default for reference comparisons.
+
+For pre-encoded audio, supply raw little-endian `int32` tokens and `float32` latents using `--audio-prefix-tokens` and `--audio-prefix-latents`. Use `--restore-source` to restore a corresponding source WAV. Each token represents one 128-wide row and 40 ms of audio. To restore the opening of an existing continuation, run `acemusic-splice --restore source.wav render.wav output.wav 30 PREFIX_END_MS`, adding `--no-gain-match` to keep the source level. A new render gets a cleaner seam from `acemusic-decode decoder.gguf latent.f32 output.wav --restore source.wav PREFIX_END_MS`, which restores the source before the output gain.
 
 ### Output files
 
-`music.i32` contains raw music codes in the range 0–32767. `prompt.i32` and `lyric.i32` contain DiT tokenizer IDs, limited to 512 and 2048 respectively. The three matching `.f32` files are row-major projected conditions with 2048 values per row. All binary files are headerless little-endian. `condition.json` records the dimensions. The decoder requires the flow model's 128-wide latent output.
+`music.i32` contains raw music codes in the range 0–32767. `prompt.i32` and `lyric.i32` contain DiT tokenizer IDs, limited to 512 and 2048 respectively. The three matching `.f32` files are row-major projected conditions with 2048 values per row. All binary files are headerless little-endian. `condition.json` records the frame counts and seed. The decoder requires the flow model's 128-wide latent output.
 
 ### Model internals
 
@@ -96,7 +106,7 @@ The LM visits layers 0–7, 8–15 twice, then 16–23. The core uses orthogonal
 
 ## Flow and decode
 
-Omit `--render` to stop after conditioning. Rerender a saved run without rerunning the LM or text encoders using the following commands. The final arguments to the flow binary are seed, step count and solver.
+Rerender a saved run without rerunning the LM or text encoders using the following commands. The final arguments to the flow binary are seed, step count and solver.
 
 ```sh
 build-cuda/bin/Release/acemusic-flow.exe models/dit.gguf runs/jazz runs/jazz/latent.f32 37 15 ab3
@@ -105,9 +115,9 @@ build-cuda/bin/Release/acemusic-decode.exe models/decoder.gguf runs/jazz/latent.
 
 The driver defaults to `--solver ab3 --steps 15`. AB3 starts with a midpoint evaluation and takes 16 network evaluations per window. Euler uses one evaluation per step. Both use shift 1 and unit guidance. The network alternates scan direction in the delta layers, applies bidirectional attention and refines the audio rows in layers 18 through 23. The flow executable uses FP32 matrix arithmetic and defaults GGML_CUDA_TF32 to zero for numerical stability.
 
-The first window covers up to 256 frames. Later windows add up to 512 frames and reuse 256 frames of context. Each locks 240 previous frames and blends the last 16 in latent space. This is an offline render with one final decoder pass. Live PCM streaming and waveform continuation are separate work.
+The first window covers up to 256 frames. Later windows add up to 512 frames and reuse 256 frames of context. Each locks 240 previous frames and blends the last 16 in latent space. This is an offline render with one final decoder pass. Live PCM streaming and source-audio conditioning are separate work.
 
-On single-configuration Linux builds use `build/bin/acemusic-flow` and `build/bin/acemusic-decode`. Decoder input is headerless little-endian float32, time-major with 128 values per frame at 25 Hz. Each frame produces 1920 stereo samples at 48 kHz. The decoder uses 48-frame windows with 32 frames of overlap to limit the temporary memory for the final 7×7 convolution. The centered inverse STFT runs on CPU. Output is signed 16-bit PCM. If either channel exceeds full scale, one shared gain reduces the stereo peak to 0.98 before quantization.
+On single-configuration Linux builds use `build/bin/acemusic-flow` and `build/bin/acemusic-decode`. Decoder input is headerless little-endian float32, time-major with 128 values per frame at 25 Hz. Each frame produces 1920 stereo samples at 48 kHz. The decoder runs in windows with 32 frames of overlap. A window is 48 to 128 frames long, the longest whose workspace, about 32 MiB per frame, fits in a quarter of the device's free memory. An 8 GiB GPU stays at 48. `ACEMUSIC_DECODE_WINDOW` sets a length, a multiple of 16. The overlap covers the decoder's receptive field, so window length changes the output by at most one 16-bit step. Transposed convolutions run as one convolution per output phase, without inserted zeros. The final 7×7 convolution runs as a 1×1 projection per tap. The centered inverse STFT runs on CPU. Output is signed 16-bit PCM. If either channel exceeds full scale, one shared gain reduces the stereo peak to 0.98 before quantization.
 
 ## Reference checks
 
@@ -124,11 +134,38 @@ The last command checks a window boundary against a single PyTorch decode. The d
 
 ## CI and packaging
 
-The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. The CPU jobs run weight-free checks and the CUDA job compiles only. The manually dispatched Windows preview builds a portable, dynamically loaded GGML CUDA backend separately. Its artifact key includes the GGML pin, CUDA version, MSVC toolset and builder script hash. The packaging job verifies provenance and checks the pin and toolchain before using the DLLs. Matching artifacts can be reused for up to 90 days. No tag or GitHub release is created. The Windows preview still needs Python for the driver. Multi-platform release automation and the host library API are pending.
+The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA, Linux x64 and ARM64 with CPU, Linux x64 with Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+
+## Embed the runtime
+
+Install the CMake build, link `acemusic::acemusic` from `find_package(acemusic CONFIG REQUIRED)`, and include `acemusic/c_api_v1.h`. Resolve `acemusic_get_api(ACEMUSIC_ABI_VERSION_1)`, initialize requests through the function table, and release returned audio with `free_audio`. The library samples music from a tokenized Flash prefix and renders prepared DiT text IDs plus music IDs to planar float stereo at 48 kHz. It supports a fixed latent opening for audio continuation. Set `source_samples` with its frame count, channel count and rate to restore the source over that opening before the output gain. `init_request` enables RMS gain matching and a 30 ms crossfade. Requests sized to `ACEMUSIC_RENDER_REQUEST_V1_MIN_SIZE`, which ends before the source fields, are still accepted and keep the decoded opening. The host supplies the tokenizer and prompt planning, or obtains prepared IDs from the native driver. The library performs inference in process with no Python dependency.
+
+Call the ABI on a background worker, with input memory held until it returns. The optional callback reports progress and can cancel between inference steps. A plugin should copy or enqueue the finished PCM before accessing it on the audio thread. Ship the GGML runtime libraries alongside the installed library and make them discoverable by the host loader. For a dynamically loaded Windows backend, set `GGML_BACKEND_PATH` to the accelerator DLL before first use if the plugin's DLL is outside the application directory.
+
+## Local HTTP server
+
+Run `bin/acemusic-server --models models`. For a source build, pass the CMake binaries with `--bin`. The server listens on loopback port 8087 and runs one generation at a time. Use `GET /health` and `GET /props` for discovery. The job API follows YuE2's session and polling conventions.
+
+| Request | JSON fields |
+|---|---|
+| `POST /generate` | `prompt`, `duration` in seconds, optional `lyrics`, `seed`, `key`, `bpm`, `abc` or `abc_prefix` |
+| `POST /transcribe` | Base64 WAV `audio_data`. Returns ABC, events and MIDI through polling. |
+| `POST /plan` | `prompt`, optional `duration`, optional `abc_prefix` |
+| `POST /cover` | `prompt`, base64 WAV `audio_data`, optional `duration` |
+| `POST /continue` | `prompt`, total `duration`, base64 WAV `audio_data`. Defaults to score continuation. |
+| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
+| `POST /cancel/<id>` | Mark the job cancelled and terminate the worker process tree if running. |
+
+When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
+
+Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server restores the opening by default. Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
+
+The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` as raw little-endian arrays or NumPy files. For that request, the decoder reconstructs the supplied prefix. The server listens only on loopback and has no authentication.
 
 ## Remaining inference work
 
 1. Validate long-form audio across window boundaries and add live PCM streaming.
 2. Measure rendered tempo and key across a wider corpus and test score editing with yue2.cpp. Evaluate source-conditioned continuations separately.
+3. **TODO: LoRA training.** Revisit when a better-aligned audio tokenizer is available or a controlled comparison shows a quality gain. In our listening test, [HoppouAI v2](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-LM-HoppouAI-LoRA) changed the output but sounded worse than stock. Its tokenizer reports 22.8% exact token agreement on held-out Flash-generated songs.
 
 The backend loader adapts yue2.cpp's GGUF code and the WAV writer adapts sa3.cpp. The reference decoder is used only by tests. No audio.cpp runtime is required.

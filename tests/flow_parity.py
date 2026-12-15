@@ -78,3 +78,11 @@ with torch.no_grad(), tempfile.TemporaryDirectory() as folder:
         error = np.linalg.norm(native-reference)/np.linalg.norm(reference)
         print(solver, "relative latent error", error, flush=True)
         assert error < .04
+
+    prefix = np.full((3, 128), 0.125, dtype="<f4")
+    prefix.tofile(tmp/"prefix")
+    subprocess.run([sys.argv[1], "models/dit.gguf", tmp, tmp/"output",
+                    str(seed), "1", "euler", tmp/"prefix"], check=True)
+    native = np.fromfile(tmp/"output", "<f4").reshape(noise.shape)
+    assert np.array_equal(native[:len(prefix)], prefix)
+    assert np.isfinite(native).all()
