@@ -11,4 +11,3 @@ ggml-cuda-bundle/
 *.mid
 *.f32
 *.i32
-/native/target/

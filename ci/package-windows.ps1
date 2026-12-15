@@ -25,15 +25,14 @@ if ($LASTEXITCODE) { throw "CTest failed" }
 & cmake --install $build --config Release --prefix $package
 if ($LASTEXITCODE) { throw "CMake install failed" }
 $bin = Join-Path $package 'bin'
-& cargo build --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust"
-if ($LASTEXITCODE) { throw "Native command build failed" }
-& cargo test --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust"
-if ($LASTEXITCODE) { throw "Rust tests failed" }
-foreach ($tool in 'acemusic-generate','acemusic-encode-latents','acemusic-convert-translator','acemusic-server','acemusic-download-models') {
-    Copy-Item "$build/rust/release/$tool.exe" $bin
-}
 & "$bin/acemusic-generate.exe" --help | Out-Null
 if ($LASTEXITCODE) { throw "Packaged native driver did not launch" }
+& "$bin/acemusic-server.exe" --help | Out-Null
+if ($LASTEXITCODE) { throw "Packaged native server did not launch" }
+& "$bin/acemusic-convert-translator.exe" --help | Out-Null
+if ($LASTEXITCODE) { throw "Packaged translator converter did not launch" }
+& cmd /c models.cmd --dry-run --out "$build/models-plan" | Out-Null
+if ($LASTEXITCODE) { throw "models.cmd dry run failed" }
 # Runtime-loaded CPU variants may live beside the build executables.
 Copy-Item "$build/bin/Release/*.dll" $bin -Force
 foreach ($name in 'ggml-cuda.dll','cublas64_12.dll','cublasLt64_12.dll','cudart64_12.dll') {

@@ -1,6 +1,6 @@
 # acemusic.cpp
 
-Native C++17 / GGML runtime with a Rust command-line driver and HTTP server for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
+Native C++17 / GGML runtime, command-line driver and HTTP server for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
 
 Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community License Agreement and Acceptable Use Policy](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE), including attribution requirements and the separate terms for music generation services, before deploying or redistributing the model.
 
@@ -10,20 +10,19 @@ Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community Licens
 git submodule update --init --recursive
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-cargo build --release --locked --manifest-path native/Cargo.toml
 ```
 
 For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. For Vulkan, configure with `-DACEMUSIC_VULKAN=ON` and select `ACEMUSIC_DEVICE=Vulkan0`. Vulkan builds require the Vulkan headers and loader, glslc, and SPIR-V Headers.
 
 ## Download the models
 
-Download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF) with the packaged downloader. It requires curl.
+Download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF) with curl. No Python is needed.
 
 ```sh
-bin/acemusic-download-models
+./models.sh
 ```
 
-The equivalent launchers are `models.cmd` and `./models.sh`. The downloader checks a pinned SHA-256 manifest before installing weights and tokenizers. Use `--dry-run` to list files, `--stage decoder` for one component, or `--models-dir` for another folder. A different existing file is preserved unless you pass `--replace`. Keep the supplied LICENSE and NOTICE with the models.
+On Windows without Git Bash, run `models.cmd`. Both scripts pin a model revision and the SHA-256 of its checksum manifest, and verify every file before installing it. An interrupted download resumes. Use `--dry-run` to list files, `--stage decoder` for one component, or `--out` for another folder. A different existing file is preserved unless you pass `--replace`. Keep the supplied LICENSE and NOTICE with the models.
 
 ## Convert directly from the original checkpoint
 
@@ -47,7 +46,7 @@ The driver runs each stage in its own process. The flow loader skips the text to
 
 ## Generate a WAV
 
-The packaged driver looks for the inference stages next to itself. For a source build, run `native/target/release/acemusic-generate` and pass `--bin build/bin` on a single-configuration build or `--bin build/bin/Release` on Windows.
+The packaged driver looks for the inference stages next to itself. For a source build, run `build/bin/acemusic-generate`, or `build/bin/Release/acemusic-generate.exe` on Windows.
 
 ```sh
 bin/acemusic-generate "Warm jazz trio with piano, brushed drums and upright bass" \
@@ -62,7 +61,7 @@ The included score requests 112 BPM in D minor. Score metadata guides generation
 - Use `--score` to follow a completed ABC score, `--score-prefix` to continue an ABC opening, or `--generate-score` to have Flash write a score. Add `--edit-score --bpm 112 --key "D minor"` to retime or transpose a compatible two-voice score.
 - Use `--lyrics lyrics.txt --language en` for vocals. The language code is needed when the plan does not identify the lyrics.
 - Use `--max-tokens 25` for a short sample or `--greedy` to disable random draws. The LM can stop before the requested duration.
-- The native driver uses a Rust RNG for the fixed initial LM noise. Exact seeded output can differ from the development Torch driver.
+- The native driver draws the fixed initial LM noise with its own generator. Exact seeded output can differ from the development Torch driver.
 
 ## Cover or arrange from a WAV
 
@@ -90,7 +89,7 @@ bin/acemusic-generate "Continue this groove with a stronger breakbeat" \
   --translator flash-translator.gguf --seconds 32 --out runs/continuation
 ```
 
-Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues the encoded tokens and the DiT uses the source latents as fixed context. The decoder restores the source over the opening, with a 30 ms equal-power crossfade ending at the final encoded frame. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
+Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues from the full set of encoded source tokens. Following sa3.cpp, the DiT starts regenerating 200 ms before the end of the encoded clip, with a shorter overlap for very short clips. The decoder restores the source up to that handoff with a 30 ms equal-power crossfade. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
 
 The YuE2 VAE uses CPU and four threads by default. Pass `--vae-device cuda` to the driver or server to use a CUDA-capable YuE2 build, `--vae-device vulkan` to use a Vulkan-capable YuE2 build, or pass `--vae-threads 12` to tune CPU encoding on a machine with enough cores. The Flash music tokenizer and latent translator still use CPU. The VAE subprocess disables CUDA TF32 for closer agreement with CPU. The CUDA VAE can still produce slightly different latents, so use the CPU default for reference comparisons.
 
@@ -158,9 +157,13 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
 
-Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server restores the opening by default. Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
+Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server uses the same 200 ms early handoff and restores the opening by default. Response metadata reports the full token prefix as `audio_prefix_frames` and the fixed waveform prefix as `flow_prefix_frames` (40 ms per frame). Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
 
 The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` as raw little-endian arrays or NumPy files. For that request, the decoder reconstructs the supplied prefix. The server listens only on loopback and has no authentication.
+
+### C++ release entry points
+
+CMake builds and installs every executable: `acemusic-generate`, `acemusic-server`, `acemusic-convert-translator` and the inference stages. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, the total duration, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
 
 ## Remaining inference work
 
