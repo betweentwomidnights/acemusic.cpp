@@ -136,8 +136,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$($dll.Name) has no attestation from this repository's release workflow" }
           }
 
-      - name: Select Rust stable
-        run: rustup default stable
       - name: Build CLI tools with the prebuilt CUDA backend
         shell: pwsh
         run: ./ci/package-windows.ps1 -PrebuiltCuda ggml-cuda-bundle
@@ -173,8 +171,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Select Rust stable
-        run: rustup default stable
       - name: Install Vulkan build dependencies
         if: matrix.vulkan == 'ON'
         run: |

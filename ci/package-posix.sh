@@ -12,13 +12,10 @@ cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 cmake --install "$build" --prefix "$package"
-cargo build --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust" --bin acemusic-convert-translator --bin acemusic-download-models
-cargo test --release --locked --manifest-path native/Cargo.toml --target-dir "$build/rust" --bin acemusic-convert-translator --bin acemusic-download-models
-for tool in acemusic-convert-translator acemusic-download-models; do
-    cp "$build/rust/release/$tool" "$package/bin/"
-done
 "$package/bin/acemusic-generate" --help >/dev/null
 "$package/bin/acemusic-server" --help >/dev/null
+"$package/bin/acemusic-convert-translator" --help >/dev/null
+bash models.sh --dry-run --out "$build/models-plan" >/dev/null
 cp README.md LICENSE NOTICE models.sh "$package/"
 cp ggml/LICENSE "$package/GGML-LICENSE"
 cp -R examples "$package/"

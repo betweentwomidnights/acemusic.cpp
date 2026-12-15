@@ -1,6 +1,6 @@
 # acemusic.cpp
 
-Native C++17 / GGML runtime with a Rust command-line driver and HTTP server for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
+Native C++17 / GGML runtime, command-line driver and HTTP server for [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash). The native LM plans a song, optionally writes or follows an ABC score, and samples music codes. The DiT turns those codes and the text conditions into 128-channel latents. The spectral decoder renders a 48 kHz stereo WAV. Cover mode uses a local YuE2 SheetSage2 transcription.
 
 Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community License Agreement and Acceptable Use Policy](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE), including attribution requirements and the separate terms for music generation services, before deploying or redistributing the model.
 
@@ -10,20 +10,19 @@ Based on [ACE Music](https://acemusic.ai) v1 Flash. Review the [Community Licens
 git submodule update --init --recursive
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-cargo build --release --locked --manifest-path native/Cargo.toml
 ```
 
 For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. For Vulkan, configure with `-DACEMUSIC_VULKAN=ON` and select `ACEMUSIC_DEVICE=Vulkan0`. Vulkan builds require the Vulkan headers and loader, glslc, and SPIR-V Headers.
 
 ## Download the models
 
-Download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF) with the packaged downloader. It requires curl.
+Download the [converted GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF) with curl. No Python is needed.
 
 ```sh
-bin/acemusic-download-models
+./models.sh
 ```
 
-The equivalent launchers are `models.cmd` and `./models.sh`. The downloader checks a pinned SHA-256 manifest before installing weights and tokenizers. Use `--dry-run` to list files, `--stage decoder` for one component, or `--models-dir` for another folder. A different existing file is preserved unless you pass `--replace`. Keep the supplied LICENSE and NOTICE with the models.
+On Windows without Git Bash, run `models.cmd`. Both scripts pin a model revision and the SHA-256 of its checksum manifest, and verify every file before installing it. An interrupted download resumes. Use `--dry-run` to list files, `--stage decoder` for one component, or `--out` for another folder. A different existing file is preserved unless you pass `--replace`. Keep the supplied LICENSE and NOTICE with the models.
 
 ## Convert directly from the original checkpoint
 
@@ -47,7 +46,7 @@ The driver runs each stage in its own process. The flow loader skips the text to
 
 ## Generate a WAV
 
-The packaged driver looks for the inference stages next to itself. For a source build, run `native/target/release/acemusic-generate` and pass `--bin build/bin` on a single-configuration build or `--bin build/bin/Release` on Windows.
+The packaged driver looks for the inference stages next to itself. For a source build, run `build/bin/acemusic-generate`, or `build/bin/Release/acemusic-generate.exe` on Windows.
 
 ```sh
 bin/acemusic-generate "Warm jazz trio with piano, brushed drums and upright bass" \
@@ -62,7 +61,7 @@ The included score requests 112 BPM in D minor. Score metadata guides generation
 - Use `--score` to follow a completed ABC score, `--score-prefix` to continue an ABC opening, or `--generate-score` to have Flash write a score. Add `--edit-score --bpm 112 --key "D minor"` to retime or transpose a compatible two-voice score.
 - Use `--lyrics lyrics.txt --language en` for vocals. The language code is needed when the plan does not identify the lyrics.
 - Use `--max-tokens 25` for a short sample or `--greedy` to disable random draws. The LM can stop before the requested duration.
-- The native driver uses a Rust RNG for the fixed initial LM noise. Exact seeded output can differ from the development Torch driver.
+- The native driver draws the fixed initial LM noise with its own generator. Exact seeded output can differ from the development Torch driver.
 
 ## Cover or arrange from a WAV
 
@@ -164,9 +163,7 @@ The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` a
 
 ### C++ release entry points
 
-CMake builds and installs `acemusic-generate` and `acemusic-server`. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, the total duration, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
-
-Cargo builds the model downloader and translator converter for release packages. The generation driver, HTTP server, and inference stages are built by CMake.
+CMake builds and installs every executable: `acemusic-generate`, `acemusic-server`, `acemusic-convert-translator` and the inference stages. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, the total duration, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
 
 ## Remaining inference work
 
