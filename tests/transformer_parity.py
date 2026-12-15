@@ -123,12 +123,12 @@ if __name__ == "__main__":
         with (tmp/"request").open("wb") as f:
             np.array([len(ids), *ids], "<i4").tofile(f)
             noise.numpy().tofile(f)
-        for batch in (1, len(ids)):
+        for batch in (1, 2, len(ids)):
             subprocess.run([sys.argv[1], "models/lm-int8.gguf", tmp/"request", tmp/f"logits-{batch}",
                             "music", "0", "42", str(batch), "0"], check=True)
         with safe_open("models/lm-int8/model.safetensors", "pt") as source:
             expected = reference(source, "model.language_model.", ids, noise)
-        for batch in (1, len(ids)):
+        for batch in (1, 2, len(ids)):
             check(tmp/f"logits-{batch}", expected, .055)
 
         np.asarray(ids, "<i4").tofile(tmp/"text")

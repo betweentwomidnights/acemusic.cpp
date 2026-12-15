@@ -1,5 +1,6 @@
 #pragma once
 #include "flash_graph.h"
+#include <limits>
 namespace acemusic {
 constexpr int music_base = 248077, music_count = 32768, vocab_size = music_base + music_count;
 
@@ -56,8 +57,9 @@ class FlashLM : private FlashGraph {
             result = linear(rows, "model.embeddings.ace_music_token_proj");
         } else {
             positions = ggml_new_tensor_1d(c, GGML_TYPE_I32, n);
+            causal_mask = n > 1 ? ggml_new_tensor_2d(c, GGML_TYPE_F16, past + n, n) : nullptr;
             initial = dit ? nullptr : ggml_new_tensor_2d(c, GGML_TYPE_F32, 2048, n);
-            for (auto t : {input, positions, initial})
+            for (auto t : {input, positions, initial, causal_mask})
                 if (t)
                     ggml_set_input(t);
             std::string prefix = dit ? (lyrics ? "lyrics_encoder." : "prompt_encoder.") : "lm.";
@@ -115,6 +117,16 @@ class FlashLM : private FlashGraph {
             ggml_backend_tensor_set(initial, noise, 0, n * 2048 * 4);
         if (!embedding)
             ggml_backend_tensor_set(positions, pos.data(), 0, n * 4);
+        if (!embedding && causal_mask) {
+            // Query row i sees the cached prefix and current rows through i.
+            const size_t columns = past + n;
+            const auto blocked = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
+            std::vector<ggml_fp16_t> mask(columns * n, ggml_fp32_to_fp16(0.f));
+            for (int i = 0; i < n - 1; ++i)
+                std::fill(mask.begin() + columns * i + past + i + 1,
+                          mask.begin() + columns * (i + 1), blocked);
+            ggml_backend_tensor_set(causal_mask, mask.data(), 0, ggml_nbytes(causal_mask));
+        }
         if (ggml_backend_graph_compute(model.backend(), graph) != GGML_STATUS_SUCCESS)
             throw std::runtime_error("LM compute failed");
         if (!embedding)
