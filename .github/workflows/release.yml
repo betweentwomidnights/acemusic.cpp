@@ -158,6 +158,10 @@ jobs:
           - runner: ubuntu-22.04
             platform: linux-x64
             metal: 'OFF'
+          - runner: ubuntu-24.04
+            platform: linux-x64-vulkan
+            metal: 'OFF'
+            vulkan: 'ON'
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
             metal: 'OFF'
@@ -171,11 +175,17 @@ jobs:
           submodules: recursive
       - name: Select Rust stable
         run: rustup default stable
+      - name: Install Vulkan build dependencies
+        if: matrix.vulkan == 'ON'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc libvulkan-dev spirv-headers
       - name: Build and archive
         env:
           PLATFORM: ${{ matrix.platform }}
           METAL: ${{ matrix.metal }}
-        run: bash ci/package-posix.sh "$PLATFORM" "$METAL"
+          VULKAN: ${{ matrix.vulkan || 'OFF' }}
+        run: bash ci/package-posix.sh "$PLATFORM" "$METAL" "$VULKAN"
       - uses: actions/upload-artifact@v4
         with:
           name: acemusic-${{ matrix.platform }}

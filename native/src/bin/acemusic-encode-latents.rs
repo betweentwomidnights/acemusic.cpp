@@ -14,6 +14,12 @@ struct Options {
     out: PathBuf,
     #[arg(long)]
     vae_encoder: PathBuf,
+    /// YuE2 VAE backend, independent of the Flash inference backend
+    #[arg(long, default_value = "cpu")]
+    vae_device: String,
+    /// YuE2 VAE CPU thread count
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+    vae_threads: u32,
     #[arg(long)]
     vae: PathBuf,
     #[arg(long)]
@@ -80,11 +86,17 @@ fn main() -> Result<()> {
     let means = options.out.join("yue2-means.f32");
     checked(
         Command::new(options.vae_encoder)
+            // The CUDA VAE stays close to CPU FP32 only with TF32 disabled.
+            .env("GGML_CUDA_TF32", "0")
             .arg("--model")
             .arg(options.vae)
             .arg("--pcm-f32")
             .arg(&pcm)
-            .args(["--channels", "2", "--device", "cpu", "--full", "--out"])
+            .args(["--channels", "2", "--device"])
+            .arg(options.vae_device)
+            .arg("--threads")
+            .arg(options.vae_threads.to_string())
+            .args(["--full", "--out"])
             .arg(&means)
             .output()
             .context("start YuE2 VAE encoder")?,

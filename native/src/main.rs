@@ -74,6 +74,12 @@ struct Options {
     semantic_model: Option<PathBuf>,
     #[arg(long)]
     vae_encoder: Option<PathBuf>,
+    /// YuE2 VAE backend, independent of the Flash inference backend
+    #[arg(long, default_value = "cpu")]
+    vae_device: String,
+    /// YuE2 VAE CPU thread count
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+    vae_threads: u32,
     #[arg(long)]
     vae: Option<PathBuf>,
     #[arg(long)]
@@ -83,7 +89,11 @@ struct Options {
     #[arg(long, conflicts_with = "restore_source")]
     keep_reconstructed_opening: bool,
     /// Equal-power crossfade, in milliseconds, ending where the restored source stops
-    #[arg(long, default_value_t = 30.0, conflicts_with = "keep_reconstructed_opening")]
+    #[arg(
+        long,
+        default_value_t = 30.0,
+        conflicts_with = "keep_reconstructed_opening"
+    )]
     crossfade_ms: f64,
     /// Restore the source at its own level instead of matching the decoded opening's RMS
     #[arg(long, conflicts_with = "keep_reconstructed_opening")]
@@ -704,6 +714,10 @@ fn main() -> Result<()> {
                 os(opts.vae_encoder.as_ref().unwrap()),
                 os("--vae"),
                 os(opts.vae.as_ref().unwrap()),
+                os("--vae-device"),
+                os(&opts.vae_device),
+                os("--vae-threads"),
+                os(opts.vae_threads.to_string()),
                 os("--translator"),
                 os(opts.translator.as_ref().unwrap()),
                 os("--bin"),

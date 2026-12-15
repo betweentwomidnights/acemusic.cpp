@@ -13,7 +13,7 @@ cmake --build build --config Release --parallel
 cargo build --release --locked --manifest-path native/Cargo.toml
 ```
 
-For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. Other backend toggles are untested.
+For CUDA add `-DACEMUSIC_CUDA=ON` at configure time. The GGML submodule is pinned to the same shared fork revision as sa3.cpp. Use `ACEMUSIC_DEVICE=cpu` to force CPU execution. For Vulkan, configure with `-DACEMUSIC_VULKAN=ON` and select `ACEMUSIC_DEVICE=Vulkan0`. Vulkan builds require the Vulkan headers and loader, glslc, and SPIR-V Headers.
 
 ## Download the models
 
@@ -92,6 +92,8 @@ bin/acemusic-generate "Continue this groove with a stronger breakbeat" \
 
 Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues the encoded tokens and the DiT uses the source latents as fixed context. The decoder restores the source over the opening, with a 30 ms equal-power crossfade ending at the final encoded frame. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
 
+The YuE2 VAE uses CPU and four threads by default. Pass `--vae-device cuda` to the driver or server to use a CUDA-capable YuE2 build, `--vae-device vulkan` to use a Vulkan-capable YuE2 build, or pass `--vae-threads 12` to tune CPU encoding on a machine with enough cores. The Flash music tokenizer and latent translator still use CPU. The VAE subprocess disables CUDA TF32 for closer agreement with CPU. The CUDA VAE can still produce slightly different latents, so use the CPU default for reference comparisons.
+
 For pre-encoded audio, supply raw little-endian `int32` tokens and `float32` latents using `--audio-prefix-tokens` and `--audio-prefix-latents`. Use `--restore-source` to restore a corresponding source WAV. Each token represents one 128-wide row and 40 ms of audio. To restore the opening of an existing continuation, run `acemusic-splice --restore source.wav render.wav output.wav 30 PREFIX_END_MS`, adding `--no-gain-match` to keep the source level. A new render gets a cleaner seam from `acemusic-decode decoder.gguf latent.f32 output.wav --restore source.wav PREFIX_END_MS`, which restores the source before the output gain.
 
 ### Output files
@@ -132,7 +134,7 @@ The last command checks a window boundary against a single PyTorch decode. The d
 
 ## CI and packaging
 
-The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA, Linux x64 and ARM64 with CPU, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA, Linux x64 and ARM64 with CPU, Linux x64 with Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
 
 ## Embed the runtime
 

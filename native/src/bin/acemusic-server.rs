@@ -31,6 +31,12 @@ struct Options {
     semantic_model: Option<PathBuf>,
     #[arg(long)]
     vae_encoder: Option<PathBuf>,
+    /// YuE2 VAE backend, independent of the Flash inference backend
+    #[arg(long, default_value = "cpu")]
+    vae_device: String,
+    /// YuE2 VAE CPU thread count
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+    vae_threads: u32,
     #[arg(long)]
     vae: Option<PathBuf>,
     #[arg(long)]
@@ -118,6 +124,10 @@ fn setup(opts: &Options, bin: &Path, route: &str, payload: &Value, root: &Path) 
                     "choose raw WAV or pre-encoded audio arrays"
                 );
                 cmd.arg("--audio-from").arg(path);
+                cmd.arg("--vae-device")
+                    .arg(&opts.vae_device)
+                    .arg("--vae-threads")
+                    .arg(opts.vae_threads.to_string());
                 for (flag, file) in [
                     ("--semantic-model", &opts.semantic_model),
                     ("--vae", &opts.vae),
