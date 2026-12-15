@@ -358,7 +358,7 @@ def main():
         parser.error("provide both --encoder-dir and --encoder-python")
     if args.encoder_dir:
         args.encoder_dir = args.encoder_dir.resolve()
-        args.encoder_python = args.encoder_python.resolve()
+        args.encoder_python = args.encoder_python.absolute()
 
     runtime = Runtime(args)
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:

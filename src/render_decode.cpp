@@ -1,5 +1,8 @@
 #include "decoder.h"
 #include "render.h"
+#include <chrono>
+#include <cstdlib>
+#include <cstdio>
 #include <fstream>
 
 namespace acemusic {
@@ -52,30 +55,38 @@ std::vector<float> acemusic::decode_pcm(const std::string& path, const std::vect
     std::vector<float> pcm(static_cast<size_t>(total) * 3840);
     auto model=detail::load_gguf_raw(path.c_str());
     if(model.string("acemusic.stage")!="decoder") throw std::runtime_error("expected decoder GGUF");
-     // Bound the 7x7 im2col workspace on an 8 GiB GPU. Keep 16 latent frames of context per edge.
-    constexpr int window=48, overlap=32;
-    int last=std::max(0,total-window),pos=0;
+    Decoder decoder(model);
+    const int overlap=Decoder::overlap;
+    int window=decoder.window();
+    if (const char* v=std::getenv("ACEMUSIC_DECODE_WINDOW")) {
+        const int requested=std::atoi(v);
+        if (requested>overlap && requested%16==0) window=requested;
+        else std::fprintf(stderr,"[decoder] ignoring ACEMUSIC_DECODE_WINDOW='%s': need a multiple of 16 above %d\n",v,overlap);
+    }
+    int last=std::max(0,total-window),pos=0,windows=0;
+    using clock=std::chrono::steady_clock;
+    double network=0,synthesis=0;
     for(int start=0;pos<total;start=std::min(last,start+window-overlap)) {
         if (progress) progress("decode", pos, total);
         int n=std::min(total,window),end=start==last?total:start+n-overlap/2;
-        auto spec=predict(model,data.data()+start*128,n);
+        auto t0=clock::now();
+        auto spec=decoder.predict(data.data()+start*128,n);
+        auto t1=clock::now();
         std::vector<float> chunk(n*1920);
         for(int ch=0;ch<2;ch++) {
             synthesize(spec.data()+ch*2*2048*n*4,n*4,chunk.data());
             std::copy(chunk.begin()+(pos-start)*1920,chunk.begin()+(end-start)*1920,
                       pcm.begin()+(ch*total+pos)*1920);
         }
+        network+=std::chrono::duration<double>(t1-t0).count();
+        synthesis+=std::chrono::duration<double>(clock::now()-t1).count();
+        ++windows;
         pos=end;
     }
+    std::fprintf(stderr,"[decoder] %d frames in %d windows of %d, network %.2f s, synthesis %.2f s\n",
+                 total,windows,std::min(total,window),network,synthesis);
     if(std::any_of(pcm.begin(),pcm.end(),[](float x){return !std::isfinite(x);}))
         throw std::runtime_error("nonfinite PCM");
-    // Apply a single gain to the whole stereo take before PCM16 conversion.
-    float peak=0;
-    for (float x:pcm) peak=std::max(peak,std::abs(x));
-    if (peak>1.f) {
-        float gain=0.98f/peak;
-        fprintf(stderr,"[decoder] peak %.4f, stereo gain %.4f\n",peak,gain);
-        for (float &x:pcm) x*=gain;
-    }
+    // Unnormalized: callers restore any source opening first, then apply one output gain.
     return pcm;
 }

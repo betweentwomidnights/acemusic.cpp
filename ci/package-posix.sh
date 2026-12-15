@@ -13,8 +13,9 @@ set -euo pipefail
 
 fail() { echo "package-posix: $*" >&2; exit 1; }
 
-platform=${1:?usage: package-posix.sh PLATFORM METAL}
+platform=${1:?usage: package-posix.sh PLATFORM METAL [VULKAN]}
 metal=${2:?set METAL to ON or OFF}
+vulkan=${3:-OFF}
 build="build-release-$platform"
 package="$build/package"
 
@@ -36,15 +37,17 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
-    -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DACEMUSIC_METAL="$metal" \
-    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON
+    -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DACEMUSIC_METAL="$metal" -DACEMUSIC_VULKAN="$vulkan" \
+    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 cmake --install "$build" --prefix "$package"
+"$package/bin/acemusic-generate" --help >/dev/null
+"$package/bin/acemusic-server" --help >/dev/null
+"$package/bin/acemusic-convert-translator" --help >/dev/null
+bash models.sh --dry-run --out "$build/models-plan" >/dev/null
 cp README.md LICENSE NOTICE models.sh "$package/"
 cp ggml/LICENSE "$package/GGML-LICENSE"
-mkdir -p "$package/tools"
-cp tools/*.py tools/requirements.txt "$package/tools/"
 cp -R examples "$package/"
 
 # Sign every Mach-O the package holds: bin/acemusic-* and every lib/*.dylib,

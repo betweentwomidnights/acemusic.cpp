@@ -47,7 +47,21 @@ typedef struct {
     const float* prefix_latents; /* Prefix frames x 128. Music IDs include prefix. */
     acemusic_progress_v1 progress;
     void* user;
+    /* Optional source restoration for audio continuation. Requires prefix_frames.
+     * The source is pasted over the opening up to the last prefix frame, with an
+     * equal-power crossfade, before the single output gain is chosen. Requests
+     * sized below these fields keep the decoded opening. */
+    const float* source_samples; /* Planar, source_frames per channel. */
+    uint64_t source_frames;
+    uint32_t source_channels; /* 1 or 2. */
+    uint32_t source_rate;
+    float crossfade_seconds; /* 0 to 1. init_request sets 0.03. */
+    int32_t gain_match; /* Nonzero matches the source RMS to the decoded opening. Default 1. */
 } acemusic_render_request_v1;
+
+/* Smallest accepted render request: the fields before source restoration. */
+#define ACEMUSIC_RENDER_REQUEST_V1_MIN_SIZE \
+    ((uint32_t)(offsetof(acemusic_render_request_v1, user) + sizeof(void*)))
 
 typedef struct {
     uint32_t size;

@@ -117,9 +117,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Fetch ggml-cuda
         uses: actions/download-artifact@v4
         with:
@@ -159,6 +156,10 @@ jobs:
           - runner: ubuntu-22.04
             platform: linux-x64
             metal: 'OFF'
+          - runner: ubuntu-24.04
+            platform: linux-x64-vulkan
+            metal: 'OFF'
+            vulkan: 'ON'
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
             metal: 'OFF'
@@ -175,9 +176,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      - name: Install Vulkan build dependencies
+        if: matrix.vulkan == 'ON'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc libvulkan-dev spirv-headers
 
       # A release must be signed and notarized; a branch dry run signs when it can.
       - name: Require signing for a release
@@ -225,8 +228,9 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           METAL: ${{ matrix.metal }}
+          VULKAN: ${{ matrix.vulkan || 'OFF' }}
           ACEMUSIC_REQUIRE_SIGNING: ${{ runner.os == 'macOS' && env.TAG != '' && '1' || '0' }}
-        run: bash ci/package-posix.sh "$PLATFORM" "$METAL"
+        run: bash ci/package-posix.sh "$PLATFORM" "$METAL" "$VULKAN"
 
       - name: Remove the signing keychain
         if: always() && runner.os == 'macOS'

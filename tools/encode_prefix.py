@@ -14,7 +14,11 @@ def encode_prefix(args):
             raise FileNotFoundError(path)
     token_output = (args.out / "encoded-audio").resolve()
     latent_output = (args.out / "encoded-latents.npy").resolve()
-    python = args.encoder_python.resolve(strict=True)
+    # Keep a virtual environment's interpreter link. Resolving it starts the base
+    # interpreter without the environment's packages.
+    python = args.encoder_python.absolute()
+    if not python.is_file():
+        raise FileNotFoundError(python)
     # CPU encoding keeps the application GPU available for the native stages.
     subprocess.run([python, token_script, opening, "--checkpoint", token_weights,
                     "--part", "whole", "--device", "cpu", "--out", token_output],
