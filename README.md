@@ -90,7 +90,7 @@ bin/acemusic-generate "Continue this groove with a stronger breakbeat" \
   --translator flash-translator.gguf --seconds 32 --out runs/continuation
 ```
 
-Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues the encoded tokens and the DiT uses the source latents as fixed context. The decoder restores the source over the opening, with a 30 ms equal-power crossfade ending at the final encoded frame. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
+Supply a short mono or stereo WAV of up to 40 seconds and specify the requested **total** duration. The sampler continues from the full set of encoded source tokens. Following sa3.cpp, the DiT starts regenerating 200 ms before the end of the encoded clip, with a shorter overlap for very short clips. The decoder restores the source up to that handoff with a 30 ms equal-power crossfade. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
 
 The YuE2 VAE uses CPU and four threads by default. Pass `--vae-device cuda` to the driver or server to use a CUDA-capable YuE2 build, `--vae-device vulkan` to use a Vulkan-capable YuE2 build, or pass `--vae-threads 12` to tune CPU encoding on a machine with enough cores. The Flash music tokenizer and latent translator still use CPU. The VAE subprocess disables CUDA TF32 for closer agreement with CPU. The CUDA VAE can still produce slightly different latents, so use the CPU default for reference comparisons.
 
@@ -158,9 +158,15 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
 
-Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server restores the opening by default. Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
+Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server uses the same 200 ms early handoff and restores the opening by default. Response metadata reports the full token prefix as `audio_prefix_frames` and the fixed waveform prefix as `flow_prefix_frames` (40 ms per frame). Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
 
 The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` as raw little-endian arrays or NumPy files. For that request, the decoder reconstructs the supplied prefix. The server listens only on loopback and has no authentication.
+
+### C++ release entry points
+
+CMake builds and installs `acemusic-generate` and `acemusic-server`. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, the total duration, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
+
+Cargo builds the model downloader and translator converter for release packages. The generation driver, HTTP server, and inference stages are built by CMake.
 
 ## Remaining inference work
 
