@@ -25,6 +25,7 @@ class FlashGraph {
     ggml_context *c = nullptr;
     ggml_cgraph *graph = nullptr;
     T positions = nullptr;
+    T causal_mask = nullptr;
     FlashGraph(const char *path, int context, bool encoders, bool denoise)
         : model(detail::load_gguf_raw_impl(path, detail::make_backend(), true, denoise)), dit(encoders),
           flow(denoise), capacity(context) {
@@ -119,7 +120,8 @@ class FlashGraph {
         auto values = flow ? ggml_reshape_3d(c, v, 256, 2, n) : append(v, slot.state);
         auto scores = product(ggml_permute(c, keys, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));
         scores = ggml_scale(c, scores, 1.f / 16);
-        scores = ggml_soft_max(c, flow ? scores : ggml_diag_mask_inf(c, scores, past));
+        scores = flow || !causal_mask ? ggml_soft_max(c, scores)
+                                      : ggml_soft_max_ext(c, scores, causal_mask, 1.f, 0.f);
         auto attended = product(ggml_cont(c, ggml_permute(c, values, 1, 2, 0, 3)), scores);
         auto merged = ggml_cont_2d(c, ggml_permute(c, attended, 0, 2, 1, 3), 2048, n);
         return linear(ggml_mul(c, merged, ggml_sigmoid(c, ggml_reshape_2d(c, half(256), 2048, n))),
