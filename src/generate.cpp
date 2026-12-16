@@ -281,7 +281,7 @@ void generate(const Options& opts, const fs::path& executable) {
     }
     const bool use_score = !score.empty() || opts.yes("generate-score");
     const auto lm = models / "lm-int8.gguf";
-    acemusic::FlashTokenizer tokenizer(models / "lm-int8/tokenizer.json");
+    acemusic::FlashTokenizer tokenizer(models / "lm-int8" / "tokenizer.json");
     const auto seed = static_cast<uint32_t>(std::stoul(opts.get("seed", "42")));
     const bool greedy = opts.yes("greedy");
     const auto lyrics_path = opts.get("lyrics");
@@ -416,7 +416,7 @@ void generate(const Options& opts, const fs::path& executable) {
         "\n- timesignature: " + trim(meter) + "\n- keyscale: " + field("keyscale", "N/A") +
         "\n- duration: " + number(std::ceil(duration)) + " seconds\n<|endoftext|>\n";
     const auto lyric = "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n";
-    acemusic::FlashTokenizer dit(models / "dit/tokenizer/tokenizer.json");
+    acemusic::FlashTokenizer dit(models / "dit" / "tokenizer" / "tokenizer.json");
     const auto condition_text = [&](const std::string& name, const std::string& value, size_t max) {
         auto ids = dit.encode(value);
         ids.resize(std::min(ids.size(), max));
