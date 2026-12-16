@@ -143,7 +143,7 @@ Call the ABI on a background worker, with input memory held until it returns. Th
 
 ## Local HTTP server
 
-Run `bin/acemusic-server --models models`. For a source build, pass the CMake binaries with `--bin`. The server listens on loopback port 8087 and runs one generation at a time. Use `GET /health` and `GET /props` for discovery. The job API follows YuE2's session and polling conventions.
+Run `bin/acemusic-server --models models`. For a source build, pass the CMake binaries with `--bin`. The server listens on loopback port 8087 and runs one generation at a time. Use `GET /health` and `GET /props` for discovery. Run `acemusic-server --props` for the same device inventory as JSON without starting a listener or loading model weights. The job API follows YuE2's session and polling conventions.
 
 | Request | JSON fields |
 |---|---|

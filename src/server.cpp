@@ -1,4 +1,5 @@
 #include "stage_process.h"
+#include "ggml-backend.h"
 #include "httplib.h"
 #include "yyjson.h"
 #include "wav.h"
@@ -118,6 +119,44 @@ void send(httplib::Response& response, yyjson_mut_doc* doc, int status = 200) {
     if (!json) throw std::runtime_error("cannot serialize HTTP response");
     response.status = status;
     response.set_content(std::string(json.get(), size), "application/json");
+}
+
+// Shared by HTTP discovery and the installer's model-free one-shot probe.
+std::string service_props() {
+    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
+    const auto props = parse(capabilities);
+    MutJson doc(yyjson_doc_mut_copy(props.get(), nullptr), yyjson_mut_doc_free);
+    if (!doc) throw std::runtime_error("cannot allocate device properties");
+    auto* root = yyjson_mut_doc_get_root(doc.get());
+    yyjson_mut_obj_add_str(doc.get(), root, "version", ACEMUSIC_VERSION_STRING);
+    auto* devices = yyjson_mut_obj_add_arr(doc.get(), root, "devices");
+    static std::once_flag backends;
+    std::call_once(backends, ggml_backend_load_all);
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        auto* device = ggml_backend_dev_get(i);
+        struct ggml_backend_dev_props info{};
+        ggml_backend_dev_get_props(device, &info);
+        const char* type;
+        switch (info.type) {
+            case GGML_BACKEND_DEVICE_TYPE_CPU: type = "cpu"; break;
+            case GGML_BACKEND_DEVICE_TYPE_GPU: type = "gpu"; break;
+            case GGML_BACKEND_DEVICE_TYPE_IGPU: type = "integrated_gpu"; break;
+            default: continue;
+        }
+        const auto registry = ggml_backend_dev_backend_reg(device);
+        auto* item = yyjson_mut_obj(doc.get());
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "name", info.name);
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "description", info.description);
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "backend", registry ? ggml_backend_reg_name(registry) : "");
+        yyjson_mut_obj_add_str(doc.get(), item, "type", type);
+        yyjson_mut_obj_add_uint(doc.get(), item, "memory_total_bytes", info.memory_total);
+        yyjson_mut_obj_add_uint(doc.get(), item, "memory_free_bytes", info.memory_free);
+        yyjson_mut_arr_append(devices, item);
+    }
+    size_t size;
+    std::unique_ptr<char, decltype(&std::free)> json(yyjson_mut_write(doc.get(), 0, &size), std::free);
+    if (!json) throw std::runtime_error("cannot serialize device properties");
+    return {json.get(), size};
 }
 
 void fail(httplib::Response& response, int status, const std::string& error) {
@@ -426,8 +465,12 @@ int main(int argc, char** argv) {
         std::vector<std::string> common;
         for (int i = 1; i < argc; ++i) {
             const std::string name = argv[i];
+            if (name == "--props") {
+                std::cout << service_props() << '\n';
+                return 0;
+            }
             if (name == "--help") {
-                std::cout << "usage: acemusic-server [--port N] [--models DIR] [--bin DIR] [raw WAV encoder options]\n";
+                std::cout << "usage: acemusic-server [--port N] [--models DIR] [--bin DIR] [raw WAV encoder options]\n       acemusic-server --props\n";
                 return 0;
             }
             if (++i == argc) throw std::runtime_error("missing value for " + name);
@@ -445,7 +488,7 @@ int main(int argc, char** argv) {
             response.set_content("{\"success\":true,\"status\":\"ok\"}", "application/json");
         });
         server.Get("/props", [](const auto&, auto& response) {
-            response.set_content(R"({"success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})", "application/json");
+            response.set_content(service_props(), "application/json");
         });
         for (const auto* route : {"/generate", "/plan", "/continue", "/cover", "/transcribe"})
             server.Post(route, [&](const auto& request, auto& response) { jobs.submit(request, response); });
