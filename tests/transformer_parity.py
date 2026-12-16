@@ -132,13 +132,17 @@ if __name__ == "__main__":
             check(tmp/f"logits-{batch}", expected, .055)
 
         np.asarray(ids, "<i4").tofile(tmp/"text")
+        # A tagged English verse that can overflow the CUDA lyric tower.
+        lyric_ids = [2, 53115, 198, 268, 271, 2, 15482, 2147, 198, 58, 65746, 60, 198,
+                     40, 5106, 279, 3136, 1724, 198, 2939, 3609, 279, 6353, 16821, 248044, 198]
+        np.asarray(lyric_ids, "<i4").tofile(tmp/"lyric-input")
         codes = [0, 1, 1777, 32767]
         np.asarray(codes, "<i4").tofile(tmp/"codes")
-        subprocess.run([sys.argv[2], "models/dit.gguf", tmp/"text", tmp/"text",
+        subprocess.run([sys.argv[2], "models/dit.gguf", tmp/"text", tmp/"lyric-input",
                         tmp/"prompt", tmp/"lyrics", tmp/"codes", tmp/"music"], check=True)
         with safe_open("models/dit/weights.safetensors", "pt") as source:
             rows = source.get_tensor("model.embeddings.ace_music_token_embed.weight")[codes].float()
             proj = source.get_tensor("model.embeddings.ace_music_token_proj.weight").float()
             check(tmp/"music", F.linear(rows, proj), .005)
-            for name in ("prompt", "lyrics"):
-                check(tmp/name, reference(source, name+"_encoder.transformer.", ids), .025)
+            check(tmp/"prompt", reference(source, "prompt_encoder.transformer.", ids), .025)
+            check(tmp/"lyrics", reference(source, "lyrics_encoder.transformer.", lyric_ids), .025)

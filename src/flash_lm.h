@@ -18,8 +18,12 @@ class FlashLM : private FlashGraph {
     }
 
   public:
-    FlashLM(const char *path, int context, bool encoders = false)
-        : FlashGraph(path, context, encoders, false) {}
+    FlashLM(const char *path, int context, bool encoders = false, const char *device = nullptr)
+        : FlashGraph(path, context, encoders, false, device) {}
+
+    bool on_cpu() const {
+        return ggml_backend_dev_type(ggml_backend_get_device(model.backend())) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    }
 
     void reset() {
         past = 0;

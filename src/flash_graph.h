@@ -26,8 +26,8 @@ class FlashGraph {
     ggml_cgraph *graph = nullptr;
     T positions = nullptr;
     T causal_mask = nullptr;
-    FlashGraph(const char *path, int context, bool encoders, bool denoise)
-        : model(detail::load_gguf_raw_impl(path, detail::make_backend(), true, denoise)), dit(encoders),
+    FlashGraph(const char *path, int context, bool encoders, bool denoise, const char *device = nullptr)
+        : model(detail::load_gguf_raw_impl(path, detail::make_backend(device), true, denoise)), dit(encoders),
           flow(denoise), capacity(context) {
         if (model.string("acemusic.stage") != (dit ? "dit" : "lm-int8") || context < 1 || context > 32768)
             throw std::runtime_error("expected matching Flash stage and context of 1..32768");
