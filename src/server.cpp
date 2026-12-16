@@ -193,6 +193,10 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
     yyjson_mut_obj_add_bool(doc.get(), root, "transform_in_progress", false);
     yyjson_mut_obj_add_uint(doc.get(), root, "step", 0);
     yyjson_mut_obj_add_uint(doc.get(), root, "total_steps", 0);
+    if (running) {
+        auto* queue = yyjson_mut_obj_add_obj(doc.get(), root, "queue_status");
+        yyjson_mut_obj_add_strncpy(doc.get(), queue, "status", job.status.data(), job.status.size());
+    }
     if (!job.error.empty()) put("error", job.error);
     if (complete) {
         if (!job.events.empty()) {
