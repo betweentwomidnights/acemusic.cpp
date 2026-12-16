@@ -123,7 +123,7 @@ void send(httplib::Response& response, yyjson_mut_doc* doc, int status = 200) {
 
 // Shared by HTTP discovery and the installer's model-free one-shot probe.
 std::string service_props() {
-    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
+    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
     const auto props = parse(capabilities);
     MutJson doc(yyjson_doc_mut_copy(props.get(), nullptr), yyjson_mut_doc_free);
     if (!doc) throw std::runtime_error("cannot allocate device properties");
@@ -303,6 +303,9 @@ private:
             } catch (const std::exception& error) {
                 result.status = "failed";
                 result.error = error.what();
+                std::ifstream detail(dir / "render" / "driver-error.txt", std::ios::binary);
+                if (detail)
+                    result.error.assign(std::istreambuf_iterator<char>(detail), {});
             }
             std::error_code ignored;
             fs::remove_all(dir, ignored);
@@ -385,10 +388,12 @@ private:
         if (!yyjson_obj_get(body, "duration") && (task.route == "/generate" || task.route == "/continue" || !opening.empty())) {
             const auto* tempo = yyjson_obj_get(body, "bpm");
             const auto* signature = yyjson_obj_get(body, "meter");
+            const auto* beat_unit = yyjson_obj_get(body, "meter_denominator");
             const double bpm = tempo ? yyjson_get_num(tempo) : 120;
             const double meter = signature ? yyjson_get_num(signature) : 4;
-            if (!(bpm > 0 && meter > 0)) throw std::runtime_error("BPM and meter must be positive");
-            const double bar = 60 * meter / bpm;
+            const double denominator = beat_unit ? yyjson_get_num(beat_unit) : 4;
+            if (!(bpm > 0 && meter > 0 && denominator > 0)) throw std::runtime_error("BPM and meter must be positive");
+            const double bar = 240 * meter / (bpm * denominator);
             const auto target = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "target_bars")));
             const auto extra = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "continuation_bars")));
             double seconds = 30;
@@ -401,7 +406,8 @@ private:
         }
 
         for (const auto& [key, flag] : {std::pair{"duration", "--seconds"}, {"bpm", "--bpm"},
-               {"meter", "--meter"}, {"seed", "--seed"}, {"steps", "--steps"}, {"crossfade_ms", "--crossfade-ms"}}) {
+               {"meter", "--meter"}, {"meter_denominator", "--meter-denominator"},
+               {"seed", "--seed"}, {"steps", "--steps"}, {"crossfade_ms", "--crossfade-ms"}}) {
             auto* value = yyjson_obj_get(body, key);
             if (!value) continue;
             if (!yyjson_is_num(value)) throw std::runtime_error(std::string(key) + " must be numeric");

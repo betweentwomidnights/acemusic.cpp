@@ -157,6 +157,8 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
 
+Send `generate_score: true` for Flash to write a score. With `bpm` or `key` set, the driver supplies an ABC header before sampling and checks the resulting score before rendering audio. Keys use a tonic and major or minor, such as `D minor`. Send `meter` and `meter_denominator` for a signature such as 6/8. `/props` reports this feature as `validated_score_planning`. These controls guide the audio synthesis. Rendered note timing may still drift from the score.
+
 Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server uses the same 200 ms early handoff and restores the opening by default. Response metadata reports the full token prefix as `audio_prefix_frames` and the fixed waveform prefix as `flow_prefix_frames` (40 ms per frame). Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
 
 The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` as raw little-endian arrays or NumPy files. For that request, the decoder reconstructs the supplied prefix. The server listens only on loopback and has no authentication.
