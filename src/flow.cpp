@@ -1,6 +1,8 @@
 #include "render.h"
 #include <stdexcept>
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
 
@@ -42,7 +44,17 @@ int main(int argc, char **argv) try {
         if (!file.seekg(0).read(reinterpret_cast<char*>(prefix.data()), bytes))
             throw std::runtime_error("short latent prefix read");
     }
-    auto result = render_flow(argv[1], std::move(text), music, seed, steps, solver == "ab3", prefix);
+    auto opening = FlowOpening::frames_768;
+    if (prefix.empty()) {
+        if (const auto *value = std::getenv("ACEMUSIC_DIT_OPENING_FRAMES")) {
+            const std::string_view frames(value);
+            if (frames == "256")
+                opening = FlowOpening::frames_256;
+            else if (frames != "768")
+                throw std::runtime_error("ACEMUSIC_DIT_OPENING_FRAMES must be 256 or 768");
+        }
+    }
+    auto result = render_flow(argv[1], std::move(text), music, seed, steps, solver == "ab3", prefix, {}, opening);
     std::ofstream out(argv[3], std::ios::binary);
     out.write(reinterpret_cast<const char *>(result.data()), result.size() * 4);
     out.close();
