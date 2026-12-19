@@ -114,7 +114,16 @@ build-cuda/bin/Release/acemusic-decode.exe models/decoder.gguf runs/jazz/latent.
 
 The driver defaults to `--solver ab3 --steps 15`. AB3 starts with a midpoint evaluation and takes 16 network evaluations per window. Euler uses one evaluation per step. Both use shift 1 and unit guidance. The network alternates scan direction in the delta layers, applies bidirectional attention and refines the audio rows in layers 18 through 23. The flow executable uses FP32 matrix arithmetic and defaults GGML_CUDA_TF32 to zero for numerical stability.
 
-The first window covers up to 256 frames. Later windows add up to 512 frames and reuse 256 frames of context. Each locks 240 previous frames and blends the last 16 in latent space. This is an offline render with one final decoder pass. Live PCM streaming and source-audio conditioning are separate work.
+Offline renders without an encoded audio opening start with up to 768 music
+frames (30.72 seconds) in the first DiT window. Later windows add up to 512
+frames and reuse up to 256 frames of context, locking 240 and blending the
+last 16 when all 256 are available. Raw audio continuations start from the
+encoded source and use the continuation window schedule. The finished latent
+stream goes through one decoder pass.
+
+Set `ACEMUSIC_DIT_OPENING_FRAMES=256` on the CLI or native server to use a
+256-frame opening for renders without an encoded audio opening. `768`
+explicitly selects the default.
 
 On single-configuration Linux builds use `build/bin/acemusic-flow` and `build/bin/acemusic-decode`. Decoder input is headerless little-endian float32, time-major with 128 values per frame at 25 Hz. Each frame produces 1920 stereo samples at 48 kHz. The decoder runs in windows with 32 frames of overlap. A window is 48 to 128 frames long, the longest whose workspace, about 32 MiB per frame, fits in a quarter of the device's free memory. An 8 GiB GPU stays at 48. `ACEMUSIC_DECODE_WINDOW` sets a length, a multiple of 16. The overlap covers the decoder's receptive field, so window length changes the output by at most one 16-bit step. Transposed convolutions run as one convolution per output phase, without inserted zeros. The final 7×7 convolution runs as a 1×1 projection per tap. The centered inverse STFT runs on CPU. Output is signed 16-bit PCM. If either channel exceeds full scale, one shared gain reduces the stereo peak to 0.98 before quantization.
 

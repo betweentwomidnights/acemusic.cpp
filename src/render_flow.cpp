@@ -6,7 +6,7 @@
 std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
                                        const Floats& music, uint64_t seed, int steps,
                                        bool ab3, const Floats& prefix,
-                                       const StageProgress& progress) {
+                                       const StageProgress& progress, FlowOpening opening) {
     const int total = static_cast<int>(music.size() / 2048);
     // Respect an explicit user override. TF32 rounding compounds across flow steps.
     if (!std::getenv("GGML_CUDA_TF32")) {
@@ -23,14 +23,16 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
     if (prefix.size() % 128 || prefix.size() >= result.size())
         throw std::runtime_error("invalid latent prefix length");
     const int prefix_frames = static_cast<int>(prefix.size() / 128);
+    const int opening_frames = prefix.empty() && opening == FlowOpening::frames_768
+        ? FlashFlow::max_frames : 256;
     std::copy(prefix.begin(), prefix.end(), result.begin());
-    // First window establishes context. Each following window keeps 240
-    // frames fixed, revisits the last 16, then generates up to 512 new ones.
+    // Each following window keeps up to 240 frames fixed, revisits the last
+    // 16, then generates up to 512 new ones.
     for (int done = prefix_frames; done < total;) {
         if (progress) progress("flow", done, total);
         int overlap = std::min(done, 256);
         int begin = done - overlap;
-        int end = std::min(total, done + (done ? 512 : 256));
+        int end = std::min(total, done + (done ? 512 : opening_frames));
         int redo = done == prefix_frames ? 0 : std::min(16, overlap);
         int locked = overlap - redo;
         Floats codes(music.begin() + begin * 2048, music.begin() + end * 2048);
