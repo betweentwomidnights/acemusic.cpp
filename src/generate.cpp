@@ -1,4 +1,5 @@
 #include "flash_tokenizer.h"
+#include "sample.h"
 #include "stage_process.h"
 #include "yyjson.h"
 
@@ -7,6 +8,8 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
+#include <string_view>
 #include <iomanip>
 #include <fstream>
 #include <iostream>
@@ -193,17 +196,36 @@ Options parse(int argc, char** argv) {
     return opts;
 }
 
-std::vector<uint32_t> sample(const fs::path& bin, const fs::path& out, const fs::path& model, const acemusic::FlashTokenizer& tokenizer,
-                             const std::string& stage, const std::string& prefix,
-                             const std::vector<uint32_t>& codes, size_t limit, uint32_t seed, bool greedy) {
-    const auto prompt = tokenizer.encode(prefix);
-    std::vector<int32_t> ids(prompt.begin(), prompt.end());
-    for (auto code : codes) ids.push_back(static_cast<int32_t>(248077 + code));
-    require(!ids.empty() && ids.size() + limit <= 32768, "LM request exceeds its context");
-    std::vector<float> noise((ids.size() + limit) * 2048);
-    std::mt19937 engine(42);
-    std::normal_distribution<float> distribution(0, 1 / std::sqrt(2048.0f));
-    for (auto& value : noise) value = distribution(engine);
+constexpr const char* disable_cuda_graphs = "GGML_CUDA_DISABLE_GRAPHS";
+
+bool set_direct_cuda(bool direct) {
+#ifdef _WIN32
+    return _putenv_s(disable_cuda_graphs, direct ? "1" : "") == 0;
+#else
+    return (direct ? setenv(disable_cuda_graphs, "1", 1) : unsetenv(disable_cuda_graphs)) == 0;
+#endif
+}
+
+void run_render_worker(std::vector<std::string> args) {
+    // The driver is single-threaded. Set the child's CUDA policy around the spawn
+    // and restore it before the LM runs again, including after the raw encoders.
+    if (std::getenv(disable_cuda_graphs)) {
+        acemusic::run_process(std::move(args));
+        return;
+    }
+    require(set_direct_cuda(true), "could not disable CUDA graphs for the render worker");
+    try {
+        acemusic::run_process(std::move(args));
+    } catch (...) {
+        set_direct_cuda(false);
+        throw;
+    }
+    require(set_direct_cuda(false), "could not restore the LM CUDA graph setting");
+}
+
+std::vector<uint32_t> sample_subprocess(const fs::path& bin, const fs::path& out, const fs::path& model,
+                                        const std::string& stage, const std::vector<int32_t>& ids,
+                                        const std::vector<float>& noise, size_t limit, uint32_t seed, bool greedy) {
     const auto request = out / "lm-request.bin";
     const auto output = out / "lm-result.i32";
     {
@@ -211,7 +233,7 @@ std::vector<uint32_t> sample(const fs::path& bin, const fs::path& out, const fs:
         const auto count = static_cast<uint32_t>(ids.size());
         stream.write(reinterpret_cast<const char*>(&count), sizeof(count));
         stream.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(int32_t));
-        stream.write(reinterpret_cast<const char*>(noise.data()), noise.size() * sizeof(float));
+        stream.write(reinterpret_cast<const char*>(noise.data()), (ids.size() + limit) * 2048 * sizeof(float));
         stream.close();
         require(static_cast<bool>(stream), "cannot write LM request");
     }
@@ -284,6 +306,31 @@ void generate(const Options& opts, const fs::path& executable) {
     acemusic::FlashTokenizer tokenizer(models / "lm-int8/tokenizer.json");
     const auto seed = static_cast<uint32_t>(std::stoul(opts.get("seed", "42")));
     const bool greedy = opts.yes("greedy");
+    const bool separate_lm = std::getenv("ACEMUSIC_LM_SUBPROCESS") != nullptr;
+    acemusic::SamplingSession sampler(lm.u8string());
+    std::mt19937 noise_engine(42);
+    std::normal_distribution<float> noise_sample(0, 1 / std::sqrt(2048.0f));
+    std::vector<float> noise;
+    const auto sample = [&](const std::string& stage, const std::string& text,
+                            const std::vector<uint32_t>& codes, size_t limit) -> std::vector<uint32_t> {
+        const auto prompt = tokenizer.encode(text);
+        std::vector<int32_t> ids(prompt.begin(), prompt.end());
+        for (const auto code : codes) ids.push_back(static_cast<int32_t>(248077 + code));
+        require(!ids.empty() && ids.size() + limit <= 32768, "LM request exceeds its context");
+        // Each pass uses the same deterministic noise prefix as a standalone LM call.
+        const auto used = (ids.size() + limit) * 2048;
+        if (used > noise.size()) {
+            const auto previous = noise.size();
+            noise.resize(used);
+            std::generate(noise.begin() + previous, noise.end(), [&] { return noise_sample(noise_engine); });
+        }
+        if (separate_lm)
+            return sample_subprocess(bin, out, lm, stage, ids, noise, limit, seed, greedy);
+        const float temperature = greedy ? 0.f : stage == "abc" ? .7f : 1.f;
+        const auto result = sampler.sample(stage, ids.data(), noise.data(), static_cast<int>(ids.size()),
+                                           static_cast<int>(limit), seed, 128, temperature);
+        return {result.ids.begin(), result.ids.end()};
+    };
     const auto lyrics_path = opts.get("lyrics");
     const auto lyrics = lyrics_path.empty() ? std::string{} : text(fs::u8path(lyrics_path));
     const auto lyric_chat = trim(lyrics).empty() ? "[Instrumental]" : trim(lyrics);
@@ -298,7 +345,7 @@ void generate(const Options& opts, const fs::path& executable) {
         const auto tempo = abc_bpm(score);
         const auto bpm = opts.get("bpm", tempo > 0 ? number(tempo) : "");
         const auto opening = bpm.empty() ? "" : "<think>\nbpm: " + bpm + "\n";
-        const auto reply = opening + tokenizer.decode(sample(bin, out, lm, tokenizer, "plan", chat + opening, {}, 1024, seed, greedy));
+        const auto reply = opening + tokenizer.decode(sample("plan", chat + opening, {}, 1024));
         write(out / "planner.txt", reply);
         const auto end = reply.find("</think>");
         require(end != std::string::npos, "incomplete model plan; see planner.txt");
@@ -330,7 +377,7 @@ void generate(const Options& opts, const fs::path& executable) {
             const auto opening = score.empty() ? "" : score + "\n";
             const auto limit = std::stoul(opts.get("max-score-tokens", "8192"));
             require(limit > 0 && limit <= 8192, "invalid ABC token budget");
-            const auto generated = tokenizer.decode(sample(bin, out, lm, tokenizer, "abc", prefix + opening, {}, limit, seed, greedy));
+            const auto generated = tokenizer.decode(sample("abc", prefix + opening, {}, limit));
             const auto end = generated.find("</abc>");
             auto suffix = trim(generated.substr(0, end));
             if (!opening.empty() || end == std::string::npos) {
@@ -356,10 +403,12 @@ void generate(const Options& opts, const fs::path& executable) {
         require(token_path.empty() && latent_path.empty(), "choose raw WAV or pre-encoded prefixes");
         for (const auto* flag : {"semantic-model", "vae-encoder", "vae", "translator"})
             require(!opts.get(flag).empty(), "raw audio requires semantic model, VAE encoder, VAE and translator");
+        // The external VAE can use the same GPU as the LM.
+        sampler.release();
         token_path = out / "source-tokens.i32";
         const auto dir = out / "source-latents";
-        acemusic::run_process({tool(bin, "acemusic-encode-tokens"), opts.get("semantic-model"), source, token_path.u8string()});
-        acemusic::run_process({tool(bin, "acemusic-encode-latents"), source, "--out", dir.u8string(),
+        run_render_worker({tool(bin, "acemusic-encode-tokens"), opts.get("semantic-model"), source, token_path.u8string()});
+        run_render_worker({tool(bin, "acemusic-encode-latents"), source, "--out", dir.u8string(),
             "--vae-encoder", opts.get("vae-encoder"), "--vae", opts.get("vae"), "--translator", opts.get("translator"),
             "--vae-device", opts.get("vae-device", "cpu"), "--vae-threads", opts.get("vae-threads", "4"), "--bin", bin.u8string()});
         latent_path = dir / "audio-prefix.f32";
@@ -394,7 +443,9 @@ void generate(const Options& opts, const fs::path& executable) {
     require(maximum > 0 && maximum <= 15000, "invalid music token budget");
     const size_t limit = std::min<size_t>(static_cast<size_t>(duration * 25), maximum);
     require(limit > prefix_frames, "requested duration must exceed the encoded prefix");
-    const auto codes = sample(bin, out, lm, tokenizer, "music", prefix, music, limit - prefix_frames, seed, greedy);
+    const auto codes = sample("music", prefix, music, limit - prefix_frames);
+    sampler.release();
+    std::vector<float>().swap(noise);
     require(!codes.empty(), "model immediately ended music generation");
     music.insert(music.end(), codes.begin(), codes.end());
     write_ids(out / "music.i32", music);
@@ -429,13 +480,13 @@ void generate(const Options& opts, const fs::path& executable) {
     std::vector<std::string> condition{tool(bin, "acemusic-condition"), dit_path};
     for (const auto* name : {"prompt.i32", "lyric.i32", "prompt.f32", "lyric.f32", "music.i32", "music.f32"})
         condition.push_back((out / name).u8string());
-    acemusic::run_process(std::move(condition));
+    run_render_worker(std::move(condition));
 
     const auto latent = (out / "latent.f32").u8string();
     std::vector<std::string> flow{tool(bin, "acemusic-flow"), dit_path, out.u8string(), latent,
                                  std::to_string(seed), opts.get("steps", "15"), opts.get("solver", "ab3")};
     if (flow_frames) flow.push_back(latent_path.u8string());
-    acemusic::run_process(std::move(flow));
+    run_render_worker(std::move(flow));
     const auto output = (out / "output.wav").u8string();
     std::vector<std::string> decode{tool(bin, "acemusic-decode"), (models / "decoder.gguf").u8string(), latent, output};
     if (!restore.empty() && !opts.yes("keep-reconstructed-opening")) {
@@ -445,7 +496,7 @@ void generate(const Options& opts, const fs::path& executable) {
                                       number(fade), "--reconstructed", (out / "reconstructed.wav").u8string()});
         if (opts.yes("no-gain-match")) decode.push_back("--no-gain-match");
     }
-    acemusic::run_process(std::move(decode));
+    run_render_worker(std::move(decode));
     std::cout << output << '\n';
 }
 
@@ -458,6 +509,9 @@ int main(int argc, char** argv) {
                          "       [--audio-from WAV --semantic-model MODEL --vae-encoder EXE --vae MODEL --translator MODEL]\n";
             return 0;
         }
+        const auto *replay = std::getenv("ACEMUSIC_LM_CUDA_REPLAY");
+        if ((!replay || std::string_view(replay) != "1") && !std::getenv(disable_cuda_graphs))
+            require(set_direct_cuda(true), "could not set the default CUDA graph mode");
         generate(parse(argc, argv), fs::u8path(argv[0]));
         return 0;
     } catch (const std::exception& error) {

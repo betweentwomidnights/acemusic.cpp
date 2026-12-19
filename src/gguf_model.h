@@ -184,6 +184,21 @@ inline ggml_backend_t make_backend(
     return backend;
 }
 
+enum class ModelWeights { All, Flow, Condition };
+
+inline bool uses_weight(ModelWeights stage, const std::string &name) {
+    if (stage == ModelWeights::Flow)
+        return name == "silence_latents" || name.rfind("model.", 0) == 0;
+    if (stage == ModelWeights::Condition) {
+        return name.rfind("prompt_encoder.", 0) == 0 || name.rfind("lyrics_encoder.", 0) == 0 ||
+               name == "model.prompt_proj.weight" || name == "model.prompt_proj.bias" ||
+               name == "model.lyric_proj.weight" || name == "model.lyric_proj.bias" ||
+               name == "model.embeddings.ace_music_token_embed.weight" ||
+               name == "model.embeddings.ace_music_token_proj.weight";
+    }
+    return true;
+}
+
 class GgufModel {
 public:
     GgufModel() = default;
@@ -250,7 +265,7 @@ public:
 
 private:
     friend GgufModel load_gguf_raw(const char *, const char *, int);
-    friend GgufModel load_gguf_raw_impl(const char *, ggml_backend_t, bool, bool);
+    friend GgufModel load_gguf_raw_impl(const char *, ggml_backend_t, bool, ModelWeights);
     friend GgufModel load_gguf_raw_on_backend(const char *, ggml_backend_t);
 
     void reset() {
@@ -285,7 +300,7 @@ private:
 inline GgufModel load_gguf_raw_impl(
     const char * path,
     ggml_backend_t backend,
-    bool owns_backend, bool flow_only=false) {
+    bool owns_backend, ModelWeights weights = ModelWeights::All) {
     GgufModel model;
     if (!backend) throw gguf_error("cannot load weights onto a null backend");
     model.backend_ = backend;
@@ -308,10 +323,10 @@ inline GgufModel load_gguf_raw_impl(
     // Retain the GGUF header while allocating only the requested tensors.
     std::unique_ptr<ggml_context,decltype(&ggml_free)> metadata(nullptr,ggml_free);
     auto *source = model.context_;
-    if (flow_only) {
+    if (weights != ModelWeights::All) {
         metadata.reset(source);
         model.context_=ggml_init({(size_t(gguf_get_n_tensors(model.gguf_))+1)*ggml_tensor_overhead(),nullptr,true});
-        if(!model.context_) throw gguf_error("flow tensor context failed");
+        if(!model.context_) throw gguf_error("stage tensor context failed");
     }
     std::vector<Read> reads;
     for (auto * tensor = ggml_get_first_tensor(source); tensor;
@@ -323,8 +338,9 @@ inline GgufModel load_gguf_raw_impl(
         const auto size = ggml_nbytes(tensor);
         if (offset > bytes || size > bytes - offset) throw gguf_error("truncated tensor: " + name);
         auto *target=tensor;
-        if (flow_only) {
-            if (name != "silence_latents" && name.rfind("model.",0)!=0) continue;
+        if (weights != ModelWeights::All) {
+            if (!uses_weight(weights, name))
+                continue;
             target=ggml_dup_tensor(model.context_,tensor);
             ggml_set_name(target,name.c_str());
         }

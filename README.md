@@ -103,6 +103,20 @@ For pre-encoded audio, supply raw little-endian `int32` tokens and `float32` lat
 
 The LM visits layers 0–7, 8–15 twice, then 16–23. The core uses orthogonal injection of the first projected write on both visits. Every visit owns its own causal convolution and delta-rule state or attention KV cache. The two 24-layer causal text towers share the graph implementation and reset state between encoders. The music head evaluates only the code rows and two stop rows. Sampling uses a frequency-based repetition penalty over recent stage history, temperature scaling, top-k and top-p in that order.
 
+The native generation driver reuses LM weights across sampling passes within a
+request, clears the causal state between passes, and releases the model before
+raw WAV encoding and DiT rendering.
+
+The Windows release CUDA backend is built with graph support. To enable
+single-token LM replay for the driver or HTTP server, set
+`ACEMUSIC_LM_CUDA_REPLAY=1`. For an integrated CUDA build, configure with
+`-DACEMUSIC_CUDA=ON -DGGML_CUDA_GRAPHS=ON`. Fixed-shape operations can replay.
+Attention still reads the exact F32 prefix, and changing ranges submit directly.
+The driver runs the raw encoders, conditioning, DiT and waveform workers with
+direct dispatch. Backends without the CUDA partition interface use regular
+decode. Set `GGML_CUDA_DISABLE_GRAPHS=1` to force direct dispatch with the same
+library, or `GGML_CUDA_PARTITION_STATS=1` to log per-plan capture and replay counts.
+
 ## Flow and decode
 
 Rerender a saved run without rerunning the LM or text encoders using the following commands. The final arguments to the flow binary are seed, step count and solver.

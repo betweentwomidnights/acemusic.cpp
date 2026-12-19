@@ -12,7 +12,7 @@ class FlashGraph {
     using T = ggml_tensor *;
     using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
     detail::GgufModel model;
-    Context cache{ggml_init({1024 * 1024, nullptr, true}), ggml_free};
+    Context cache{nullptr, ggml_free};
     std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> storage{
         nullptr, ggml_backend_buffer_free};
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc{nullptr, ggml_gallocr_free};
@@ -21,18 +21,36 @@ class FlashGraph {
     };
     std::array<Visit, 32> visits;
     bool dit, flow;
-    int capacity, past = 0, n = 0;
+    int capacity = 0, past = 0, n = 0;
     ggml_context *c = nullptr;
     ggml_cgraph *graph = nullptr;
     T positions = nullptr;
     T causal_mask = nullptr;
     FlashGraph(const char *path, int context, bool encoders, bool denoise)
-        : model(detail::load_gguf_raw_impl(path, detail::make_backend(), true, denoise)), dit(encoders),
-          flow(denoise), capacity(context) {
-        if (model.string("acemusic.stage") != (dit ? "dit" : "lm-int8") || context < 1 || context > 32768)
+        : model(detail::load_gguf_raw_impl(path, detail::make_backend(), true,
+                                           denoise ? detail::ModelWeights::Flow
+                                                   : encoders ? detail::ModelWeights::Condition
+                                                              : detail::ModelWeights::All)),
+          dit(encoders), flow(denoise) {
+        if (model.string("acemusic.stage") != (dit ? "dit" : "lm-int8"))
             throw std::runtime_error("expected matching Flash stage and context of 1..32768");
+        reset_context(context);
+    }
+
+    void reset_context(int context) {
+        if (context < 1 || context > 32768)
+            throw std::runtime_error("expected context of 1..32768");
+        past = 0;
+        if (storage && context == capacity) {
+            ggml_backend_buffer_clear(storage.get(), 0);
+            return;
+        }
+        storage.reset();
+        alloc.reset();
+        cache.reset(ggml_init({1024 * 1024, nullptr, true}));
         if (!cache)
             throw std::runtime_error("cache context failed");
+        capacity = context;
         for (int i = 0; i < (flow ? 1 : dit ? 24 : 32); ++i) {
             auto matrix = [&](int a, int b) { return ggml_new_tensor_2d(cache.get(), GGML_TYPE_F32, a, b); };
             if (i % 4 == 3)
@@ -97,7 +115,26 @@ class FlashGraph {
             p + "out_proj");
     }
 
-    T attention(T x, const std::string &p, Visit &slot, T *query = nullptr) {
+    struct AttentionWidth {
+        T keys, values, key_matrix, value_view, scores, scaled, probabilities, value_matrix, attended;
+
+        // These tensors are allocated for the bucket's maximum width. Keep the
+        // actual prefix shape and packed strides for each ordinary CUDA dispatch.
+        // Partitioned replay keeps the operations using these widths on direct dispatch.
+        void set(int length) {
+            keys->ne[2] = values->ne[2] = length;
+            key_matrix->ne[1] = value_view->ne[0] = length;
+            keys->nb[3] = values->nb[3] = key_matrix->nb[3] = value_view->nb[3] = keys->nb[2] * length;
+            for (auto *tensor : {scores, scaled, probabilities, value_matrix}) {
+                tensor->ne[0] = length;
+                for (int i = 1; i < GGML_MAX_DIMS; ++i)
+                    tensor->nb[i] = tensor->nb[i - 1] * tensor->ne[i - 1];
+            }
+        }
+    };
+
+    T attention(T x, const std::string &p, Visit &slot, T *query = nullptr, int kv_width = 0,
+                AttentionWidth *width = nullptr) {
         auto rotate = [&](T y, const std::string &key) {
             return ggml_rope_ext(c, norm(y, p + key), positions, nullptr, 64, GGML_ROPE_TYPE_NEOX, capacity,
                                  1e7f, 1, 0, 1, 0, 0);
@@ -111,6 +148,11 @@ class FlashGraph {
         auto v = linear(x, p + "v_proj");
         // Append before reading the whole causal prefix. Each visit owns its KV.
         auto append = [&](T src, T dst) {
+            if (width) {
+                // The token position is also the destination row of the F32 KV cache.
+                auto updated = ggml_set_rows(c, dst, ggml_reshape_2d(c, src, 512, n), positions);
+                return ggml_view_3d(c, updated, 256, 2, kv_width, 256 * 4, 512 * 4, 0);
+            }
             save(src, ggml_view_2d(c, dst, 512, n, 512 * 4, past * 512 * 4));
             return ggml_view_3d(c, dst, 256, 2, past + n, 256 * 4, 512 * 4, 0);
         };
@@ -118,11 +160,16 @@ class FlashGraph {
             *query = q;
         auto keys = flow ? k : append(k, slot.history);
         auto values = flow ? ggml_reshape_3d(c, v, 256, 2, n) : append(v, slot.state);
-        auto scores = product(ggml_permute(c, keys, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));
-        scores = ggml_scale(c, scores, 1.f / 16);
-        scores = flow || !causal_mask ? ggml_soft_max(c, scores)
-                                      : ggml_soft_max_ext(c, scores, causal_mask, 1.f, 0.f);
-        auto attended = product(ggml_cont(c, ggml_permute(c, values, 1, 2, 0, 3)), scores);
+        auto key_matrix = ggml_permute(c, keys, 0, 2, 1, 3);
+        auto scores = product(key_matrix, ggml_permute(c, q, 0, 2, 1, 3));
+        auto scaled = ggml_scale(c, scores, 1.f / 16);
+        auto probabilities = flow || !causal_mask ? ggml_soft_max(c, scaled)
+                                                   : ggml_soft_max_ext(c, scaled, causal_mask, 1.f, 0.f);
+        auto value_view = ggml_permute(c, values, 1, 2, 0, 3);
+        auto value_matrix = ggml_cont(c, value_view);
+        auto attended = product(value_matrix, probabilities);
+        if (width)
+            *width = {keys, values, key_matrix, value_view, scores, scaled, probabilities, value_matrix, attended};
         auto merged = ggml_cont_2d(c, ggml_permute(c, attended, 0, 2, 1, 3), 2048, n);
         return linear(ggml_mul(c, merged, ggml_sigmoid(c, ggml_reshape_2d(c, half(256), 2048, n))),
                       p + "o_proj");
