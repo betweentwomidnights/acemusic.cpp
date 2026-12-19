@@ -56,12 +56,14 @@ class FlashFlow : private FlashGraph {
     }
 
   public:
+    static constexpr int max_frames = 768;
+
     explicit FlashFlow(const char *path) : FlashGraph(path, 4096, true, true), frames(0) {}
 
     void prepare(const Floats &text, const Floats &music) {
         frames = int(music.size() / 2048);
         n = int(text.size() / 2048) + 2 + frames;
-        if (text.empty() || text.size() % 2048 || music.size() % 2048 || frames < 1 || frames > 768 ||
+        if (text.empty() || text.size() % 2048 || music.size() % 2048 || frames < 1 || frames > max_frames ||
             n > capacity)
             throw std::runtime_error("expected one Flash window and projected conditions");
         constexpr size_t nodes = 8192;
