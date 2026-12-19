@@ -69,6 +69,7 @@ Invoke-Checked $cmake @(
     "-DGGML_CPU_ALL_VARIANTS=ON",
     "-DGGML_METAL=OFF",
     "-DGGML_CUDA=ON",
+    "-DGGML_CUDA_GRAPHS=ON",
     "-DGGML_BUILD_TESTS=OFF",
     "-DGGML_BUILD_EXAMPLES=OFF"
 )
