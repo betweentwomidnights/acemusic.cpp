@@ -161,7 +161,7 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 | `POST /plan` | `prompt`, optional `duration`, optional `abc_prefix` |
 | `POST /cover` | `prompt`, base64 WAV `audio_data`, optional `duration` |
 | `POST /continue` | `prompt`, total `duration`, base64 WAV `audio_data`. Defaults to score continuation. |
-| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
+| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. `progress` is the overall integer percentage, and `stage`, `step`, and `total_steps` describe the current phase. A zero total means that phase has no counter. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
 | `POST /cancel/<id>` | Mark the job cancelled and terminate the worker process tree if running. |
 
 When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.

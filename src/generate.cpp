@@ -1,5 +1,6 @@
 #include "flash_tokenizer.h"
 #include "stage_process.h"
+#include "job_progress.h"
 #include "yyjson.h"
 
 #include <algorithm>
@@ -191,7 +192,7 @@ Options parse(int argc, char** argv) {
         "audio-prefix-tokens", "audio-prefix-latents", "restore-source",
         "score", "score-prefix", "max-score-tokens", "cover", "arrange-from", "transcriber", "transcription-model"
     };
-    const std::set<std::string> switches{"greedy", "plan-only", "keep-reconstructed-opening", "no-gain-match", "generate-score", "transcribe-only", "edit-score"};
+    const std::set<std::string> switches{"greedy", "plan-only", "keep-reconstructed-opening", "no-gain-match", "generate-score", "transcribe-only", "edit-score", "report-progress"};
     Options opts;
     bool positional = false;
     for (int i = 1; i < argc; ++i) {
@@ -250,6 +251,10 @@ void generate(const Options& opts, const fs::path& executable) {
     const auto bin = fs::u8path(opts.get("bin", fs::absolute(executable).parent_path().u8string()));
     const auto out = fs::u8path(opts.get("out"));
     fs::create_directories(out);
+    if (opts.yes("report-progress")) {
+        std::ofstream file(acemusic::job_progress_path(out));
+    }
+    const auto progress = opts.yes("report-progress") ? acemusic::job_progress_writer(out) : acemusic::StageProgress{};
     const auto cover = opts.get("cover");
     const auto arrange = opts.get("arrange-from");
     const auto score_path = opts.get("score", opts.get("score-prefix"));
@@ -262,6 +267,7 @@ void generate(const Options& opts, const fs::path& executable) {
         require(!transcriber.empty() && !model.empty(), "native transcriber and model are required");
         const auto output = out / "transcription.abc";
         const auto events = out / "events.json";
+        if (progress) progress("transcribe", 0, 0);
         acemusic::run_process({transcriber, "--model", model, "--audio", audio, "--output",
              output.u8string(), "--full", "--events", events.u8string(),
              "--midi", (out / "transcription.mid").u8string()});
@@ -419,6 +425,7 @@ void generate(const Options& opts, const fs::path& executable) {
             require(!opts.get(flag).empty(), "raw audio requires semantic model, VAE encoder, VAE and translator");
         token_path = out / "source-tokens.i32";
         const auto dir = out / "source-latents";
+        if (progress) progress("encode", 0, 0);
         acemusic::run_process({tool(bin, "acemusic-encode-tokens"), opts.get("semantic-model"), source, token_path.u8string()});
         acemusic::run_process({tool(bin, "acemusic-encode-latents"), source, "--out", dir.u8string(),
             "--vae-encoder", opts.get("vae-encoder"), "--vae", opts.get("vae"), "--translator", opts.get("translator"),
@@ -490,12 +497,14 @@ void generate(const Options& opts, const fs::path& executable) {
     std::vector<std::string> condition{tool(bin, "acemusic-condition"), dit_path};
     for (const auto* name : {"prompt.i32", "lyric.i32", "prompt.f32", "lyric.f32", "music.i32", "music.f32"})
         condition.push_back((out / name).u8string());
+    if (progress) progress("condition", 0, 0);
     acemusic::run_process(std::move(condition));
 
     const auto latent = (out / "latent.f32").u8string();
     std::vector<std::string> flow{tool(bin, "acemusic-flow"), dit_path, out.u8string(), latent,
                                  std::to_string(seed), opts.get("steps", "15"), opts.get("solver", "ab3")};
     if (flow_frames) flow.push_back(latent_path.u8string());
+    if (progress) progress("flow", 0, 0);
     acemusic::run_process(std::move(flow));
     const auto output = (out / "output.wav").u8string();
     std::vector<std::string> decode{tool(bin, "acemusic-decode"), (models / "decoder.gguf").u8string(), latent, output};
@@ -506,6 +515,7 @@ void generate(const Options& opts, const fs::path& executable) {
                                       number(fade), "--reconstructed", (out / "reconstructed.wav").u8string()});
         if (opts.yes("no-gain-match")) decode.push_back("--no-gain-match");
     }
+    if (progress) progress("decode", 0, 0);
     acemusic::run_process(std::move(decode));
     std::cout << output << '\n';
 }

@@ -1,4 +1,5 @@
 #include "stage_process.h"
+#include "job_progress.h"
 #include "ggml-backend.h"
 #include "httplib.h"
 #include "yyjson.h"
@@ -172,6 +173,8 @@ struct Job {
     std::string status = "queued";
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
     std::string error, wav, plan, abc, midi, events;
+    fs::path progress_path;
+    acemusic::JobProgress progress;
     uint64_t seed = 0, prefix = 0, flow_prefix = 0, frames = 0;
 };
 
@@ -187,12 +190,12 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
     yyjson_mut_obj_add_bool(doc.get(), root, "success", running || complete);
     put("session_id", id);
     put("status", job.status);
-    put("stage", job.status);
-    yyjson_mut_obj_add_uint(doc.get(), root, "progress", complete ? 1 : 0);
+    put("stage", job.status == "running" && !job.progress.stage.empty() ? job.progress.stage : job.status);
+    yyjson_mut_obj_add_uint(doc.get(), root, "progress", complete ? 100 : job.progress.percent);
     yyjson_mut_obj_add_bool(doc.get(), root, "generation_in_progress", running);
     yyjson_mut_obj_add_bool(doc.get(), root, "transform_in_progress", false);
-    yyjson_mut_obj_add_uint(doc.get(), root, "step", 0);
-    yyjson_mut_obj_add_uint(doc.get(), root, "total_steps", 0);
+    yyjson_mut_obj_add_uint(doc.get(), root, "step", job.progress.step);
+    yyjson_mut_obj_add_uint(doc.get(), root, "total_steps", job.progress.total);
     if (running) {
         auto* queue = yyjson_mut_obj_add_obj(doc.get(), root, "queue_status");
         yyjson_mut_obj_add_strncpy(doc.get(), queue, "status", job.status.data(), job.status.size());
@@ -265,6 +268,8 @@ public:
         const auto id = request.matches[1].str();
         const auto it = jobs.find(id);
         if (it == jobs.end()) { fail(response, 404, "unknown session"); return; }
+        if (it->second.status == "running" && !it->second.progress_path.empty())
+            acemusic::read_job_progress(it->second.progress_path, it->second.progress);
         state(response, id, it->second);
         if (request.get_param_value("consume") == "1" && it->second.status != "queued" &&
             it->second.status != "running") jobs.erase(it);
@@ -302,6 +307,12 @@ private:
             const auto dir = fs::temp_directory_path() / ("acemusic-" + task.id);
             try {
                 if (!fs::create_directory(dir)) throw std::runtime_error("cannot create job directory");
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto job = jobs.find(task.id);
+                    if (job != jobs.end() && job->second.status == "running")
+                        job->second.progress_path = acemusic::job_progress_path(dir / "render");
+                }
                 result = render(task, dir, cancel.get());
                 result.status = "completed";
             } catch (const std::exception& error) {
@@ -311,11 +322,17 @@ private:
                 if (detail)
                     result.error.assign(std::istreambuf_iterator<char>(detail), {});
             }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto job = jobs.find(task.id);
+                if (job != jobs.end() && job->second.status == "running") {
+                    acemusic::read_job_progress(job->second.progress_path, job->second.progress);
+                    result.progress = std::move(job->second.progress);
+                    job->second = std::move(result);
+                }
+            }
             std::error_code ignored;
             fs::remove_all(dir, ignored);
-            std::lock_guard<std::mutex> lock(mutex);
-            const auto job = jobs.find(task.id);
-            if (job != jobs.end() && job->second.status == "running") job->second = std::move(result);
         }
     }
 
@@ -332,7 +349,7 @@ private:
         const auto out = dir / "render";
         std::vector<std::string> args{executable};
         args.insert(args.end(), common.begin(), common.end());
-        args.insert(args.end(), {"--out", out.u8string()});
+        args.insert(args.end(), {"--out", out.u8string(), "--report-progress"});
         double source_seconds = 0;
         if (task.route == "/continue" || task.route == "/cover" || task.route == "/transcribe") {
             auto method = str(body, "continuation_method");

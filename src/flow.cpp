@@ -1,4 +1,5 @@
 #include "render.h"
+#include "job_progress.h"
 #include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
@@ -54,7 +55,8 @@ int main(int argc, char **argv) try {
                 throw std::runtime_error("ACEMUSIC_DIT_OPENING_FRAMES must be 256 or 768");
         }
     }
-    auto result = render_flow(argv[1], std::move(text), music, seed, steps, solver == "ab3", prefix, {}, opening);
+    auto result = render_flow(argv[1], std::move(text), music, seed, steps, solver == "ab3", prefix, {}, opening,
+                              job_progress_writer(dir));
     std::ofstream out(argv[3], std::ios::binary);
     out.write(reinterpret_cast<const char *>(result.data()), result.size() * 4);
     out.close();

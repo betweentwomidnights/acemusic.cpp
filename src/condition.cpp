@@ -1,4 +1,5 @@
 #include "flash_lm.h"
+#include "job_progress.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -34,7 +35,10 @@ int main(int argc, char **argv) try {
     using acemusic::Output;
     const Output output[] = {Output::Prompt, Output::Lyrics, Output::MusicEmbedding};
     const int limits[] = {512, 2048, 15000};
-    for (int i = 0; i < (argc == 8 ? 3 : 2); i++) {
+    const int stages = argc == 8 ? 3 : 2;
+    const auto report = acemusic::job_progress_writer(std::filesystem::u8path(argv[4]).parent_path());
+    for (int i = 0; i < stages; i++) {
+        if (report) report("condition", i, stages);
         std::ifstream in(argv[i == 2 ? 6 : i + 2], std::ios::binary | std::ios::ate);
         int64_t bytes = in.tellg();
         if (bytes <= 0 || bytes % 4 || bytes > limits[i] * 4)

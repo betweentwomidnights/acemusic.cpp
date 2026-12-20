@@ -1,4 +1,5 @@
 #include "sample.h"
+#include "job_progress.h"
 #include <stdexcept>
 #include <fstream>
 #include <iostream>
@@ -27,8 +28,14 @@ int main(int argc, char **argv) try {
     if (!in.read(reinterpret_cast<char *>(ids.data()), size * 4) ||
         !in.read(reinterpret_cast<char *>(noise.data()), noise.size() * 4))
         throw std::runtime_error("truncated request");
+    const auto report = job_progress_writer(std::filesystem::u8path(argv[3]).parent_path());
+    StageProgress progress;
+    if (report) {
+        report(stage.c_str(), 0, 0);
+        progress = [&](const char*, uint32_t step, uint32_t total) { report(stage.c_str(), step, total); };
+    }
     auto result = sample_tokens(argv[1], stage, ids.data(), noise.data(), size, limit,
-                                seed, batch, temperature);
+                                seed, batch, temperature, progress);
     std::ofstream out(argv[3], std::ios::binary);
     if (!out)
         throw std::runtime_error("cannot open LM output");

@@ -1,4 +1,5 @@
 #include "render.h"
+#include "job_progress.h"
 #include "restore.h"
 #include "wav.h"
 #include <cstring>
@@ -43,7 +44,9 @@ int main(int argc,char **argv) try {
     const int total=int(bytes/512), frames=total*1920;
     std::vector<float> data(bytes/4);
     if(!in.seekg(0).read(reinterpret_cast<char*>(data.data()),bytes)) throw std::runtime_error("read failed");
-    auto pcm = decode_pcm(argv[1], data);
+    const auto report = job_progress_writer(std::filesystem::u8path(argv[3]).parent_path());
+    auto pcm = decode_pcm(argv[1], data, report);
+    if (report) report("decode", total, total);
 
     if(source) {
         if(reconstructed) {
