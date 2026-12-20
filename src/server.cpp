@@ -1,4 +1,5 @@
 #include "stage_process.h"
+#include "ggml-backend.h"
 #include "httplib.h"
 #include "yyjson.h"
 #include "wav.h"
@@ -120,6 +121,44 @@ void send(httplib::Response& response, yyjson_mut_doc* doc, int status = 200) {
     response.set_content(std::string(json.get(), size), "application/json");
 }
 
+// Shared by HTTP discovery and the installer's model-free one-shot probe.
+std::string service_props() {
+    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
+    const auto props = parse(capabilities);
+    MutJson doc(yyjson_doc_mut_copy(props.get(), nullptr), yyjson_mut_doc_free);
+    if (!doc) throw std::runtime_error("cannot allocate device properties");
+    auto* root = yyjson_mut_doc_get_root(doc.get());
+    yyjson_mut_obj_add_str(doc.get(), root, "version", ACEMUSIC_VERSION_STRING);
+    auto* devices = yyjson_mut_obj_add_arr(doc.get(), root, "devices");
+    static std::once_flag backends;
+    std::call_once(backends, ggml_backend_load_all);
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        auto* device = ggml_backend_dev_get(i);
+        struct ggml_backend_dev_props info{};
+        ggml_backend_dev_get_props(device, &info);
+        const char* type;
+        switch (info.type) {
+            case GGML_BACKEND_DEVICE_TYPE_CPU: type = "cpu"; break;
+            case GGML_BACKEND_DEVICE_TYPE_GPU: type = "gpu"; break;
+            case GGML_BACKEND_DEVICE_TYPE_IGPU: type = "integrated_gpu"; break;
+            default: continue;
+        }
+        const auto registry = ggml_backend_dev_backend_reg(device);
+        auto* item = yyjson_mut_obj(doc.get());
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "name", info.name);
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "description", info.description);
+        yyjson_mut_obj_add_strcpy(doc.get(), item, "backend", registry ? ggml_backend_reg_name(registry) : "");
+        yyjson_mut_obj_add_str(doc.get(), item, "type", type);
+        yyjson_mut_obj_add_uint(doc.get(), item, "memory_total_bytes", info.memory_total);
+        yyjson_mut_obj_add_uint(doc.get(), item, "memory_free_bytes", info.memory_free);
+        yyjson_mut_arr_append(devices, item);
+    }
+    size_t size;
+    std::unique_ptr<char, decltype(&std::free)> json(yyjson_mut_write(doc.get(), 0, &size), std::free);
+    if (!json) throw std::runtime_error("cannot serialize device properties");
+    return {json.get(), size};
+}
+
 void fail(httplib::Response& response, int status, const std::string& error) {
     MutJson doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
     auto* root = yyjson_mut_obj(doc.get());
@@ -154,6 +193,10 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
     yyjson_mut_obj_add_bool(doc.get(), root, "transform_in_progress", false);
     yyjson_mut_obj_add_uint(doc.get(), root, "step", 0);
     yyjson_mut_obj_add_uint(doc.get(), root, "total_steps", 0);
+    if (running) {
+        auto* queue = yyjson_mut_obj_add_obj(doc.get(), root, "queue_status");
+        yyjson_mut_obj_add_strncpy(doc.get(), queue, "status", job.status.data(), job.status.size());
+    }
     if (!job.error.empty()) put("error", job.error);
     if (complete) {
         if (!job.events.empty()) {
@@ -264,6 +307,9 @@ private:
             } catch (const std::exception& error) {
                 result.status = "failed";
                 result.error = error.what();
+                std::ifstream detail(dir / "render" / "driver-error.txt", std::ios::binary);
+                if (detail)
+                    result.error.assign(std::istreambuf_iterator<char>(detail), {});
             }
             std::error_code ignored;
             fs::remove_all(dir, ignored);
@@ -346,10 +392,12 @@ private:
         if (!yyjson_obj_get(body, "duration") && (task.route == "/generate" || task.route == "/continue" || !opening.empty())) {
             const auto* tempo = yyjson_obj_get(body, "bpm");
             const auto* signature = yyjson_obj_get(body, "meter");
+            const auto* beat_unit = yyjson_obj_get(body, "meter_denominator");
             const double bpm = tempo ? yyjson_get_num(tempo) : 120;
             const double meter = signature ? yyjson_get_num(signature) : 4;
-            if (!(bpm > 0 && meter > 0)) throw std::runtime_error("BPM and meter must be positive");
-            const double bar = 60 * meter / bpm;
+            const double denominator = beat_unit ? yyjson_get_num(beat_unit) : 4;
+            if (!(bpm > 0 && meter > 0 && denominator > 0)) throw std::runtime_error("BPM and meter must be positive");
+            const double bar = 240 * meter / (bpm * denominator);
             const auto target = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "target_bars")));
             const auto extra = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "continuation_bars")));
             double seconds = 30;
@@ -362,7 +410,8 @@ private:
         }
 
         for (const auto& [key, flag] : {std::pair{"duration", "--seconds"}, {"bpm", "--bpm"},
-               {"meter", "--meter"}, {"seed", "--seed"}, {"steps", "--steps"}, {"crossfade_ms", "--crossfade-ms"}}) {
+               {"meter", "--meter"}, {"meter_denominator", "--meter-denominator"},
+               {"seed", "--seed"}, {"steps", "--steps"}, {"crossfade_ms", "--crossfade-ms"}}) {
             auto* value = yyjson_obj_get(body, key);
             if (!value) continue;
             if (!yyjson_is_num(value)) throw std::runtime_error(std::string(key) + " must be numeric");
@@ -426,8 +475,12 @@ int main(int argc, char** argv) {
         std::vector<std::string> common;
         for (int i = 1; i < argc; ++i) {
             const std::string name = argv[i];
+            if (name == "--props") {
+                std::cout << service_props() << '\n';
+                return 0;
+            }
             if (name == "--help") {
-                std::cout << "usage: acemusic-server [--port N] [--models DIR] [--bin DIR] [raw WAV encoder options]\n";
+                std::cout << "usage: acemusic-server [--port N] [--models DIR] [--bin DIR] [raw WAV encoder options]\n       acemusic-server --props\n";
                 return 0;
             }
             if (++i == argc) throw std::runtime_error("missing value for " + name);
@@ -445,7 +498,7 @@ int main(int argc, char** argv) {
             response.set_content("{\"success\":true,\"status\":\"ok\"}", "application/json");
         });
         server.Get("/props", [](const auto&, auto& response) {
-            response.set_content(R"({"success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})", "application/json");
+            response.set_content(service_props(), "application/json");
         });
         for (const auto* route : {"/generate", "/plan", "/continue", "/cover", "/transcribe"})
             server.Post(route, [&](const auto& request, auto& response) { jobs.submit(request, response); });

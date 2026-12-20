@@ -129,6 +129,24 @@ std::string number(double value) {
     return out.str();
 }
 
+std::string abc_key_name(int pitch, bool minor) {
+    constexpr const char* major_names[] = {"C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"};
+    constexpr const char* minor_names[] = {"Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm"};
+    return minor ? minor_names[pitch] : major_names[pitch];
+}
+
+std::string score_header(double bpm, const std::string& key, int meter, int denominator) {
+    std::string header = "X:1\nT:\nM:" + std::to_string(meter) + "/" + std::to_string(denominator) +
+        "\nL:1/32\nQ:1/4=" + number(bpm) +
+        "\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\""
+        "\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\n";
+    if (!key.empty()) {
+        const auto [pitch, minor] = abc_pitch(key);
+        header += "K:" + abc_key_name(pitch, minor) + "\n";
+    }
+    return header;
+}
+
 std::string plan_yaml(const std::map<std::string, std::string>& fields) {
     std::string plan;
     for (const auto& key : plan_fields) {
@@ -167,7 +185,7 @@ struct Options {
 
 Options parse(int argc, char** argv) {
     const std::set<std::string> values{
-        "models", "bin", "out", "plan", "seconds", "bpm", "key", "meter", "language", "lyrics",
+        "models", "bin", "out", "plan", "seconds", "bpm", "key", "meter", "meter-denominator", "language", "lyrics",
         "seed", "steps", "solver", "max-tokens", "audio-from", "semantic-model", "vae-encoder",
         "vae-device", "vae-threads", "vae", "translator", "crossfade-ms",
         "audio-prefix-tokens", "audio-prefix-latents", "restore-source",
@@ -281,7 +299,7 @@ void generate(const Options& opts, const fs::path& executable) {
     }
     const bool use_score = !score.empty() || opts.yes("generate-score");
     const auto lm = models / "lm-int8.gguf";
-    acemusic::FlashTokenizer tokenizer(models / "lm-int8/tokenizer.json");
+    acemusic::FlashTokenizer tokenizer(models / "lm-int8" / "tokenizer.json");
     const auto seed = static_cast<uint32_t>(std::stoul(opts.get("seed", "42")));
     const bool greedy = opts.yes("greedy");
     const auto lyrics_path = opts.get("lyrics");
@@ -319,31 +337,74 @@ void generate(const Options& opts, const fs::path& executable) {
     const auto duration = std::stod(opts.get("seconds", !cover.empty() && source_duration > 0 ? number(source_duration) : fields["duration"]));
     require(duration >= .08 && duration <= 600, "duration must be 0.08-600 seconds");
     fields["duration"] = number(duration);
-    const auto plan = plan_yaml(fields);
-    write(out / "plan.yaml", plan);
-    std::cout << plan;
+    auto plan = plan_yaml(fields);
     require(arrange.empty() || duration > source_duration, "arrangement duration must exceed the opening WAV");
     auto prefix = chat + "<think>\n" + plan + "</think>";
     if (use_score) {
         prefix += "\n<abc>\n";
         if (opts.yes("generate-score") || !arrange.empty() || !opts.get("score-prefix").empty()) {
-            const auto opening = score.empty() ? "" : score + "\n";
+            const auto requested_bpm = opts.get("bpm");
+            const auto requested_key = opts.get("key");
+            const bool fresh_score = score.empty() && opts.yes("generate-score");
+            const bool guided = fresh_score && (!requested_bpm.empty() || !requested_key.empty());
+            auto opening = score.empty() ? "" : score + "\n";
+            if (guided) {
+                const double bpm = requested_bpm.empty() ? std::stod(fields.at("bpm")) : std::stod(requested_bpm);
+                const int meter = std::stoi(opts.get("meter", "4"));
+                const int denominator = std::stoi(opts.get("meter-denominator", "4"));
+                require(std::isfinite(bpm) && bpm > 0 && bpm <= 400, "score BPM must be in (0, 400]");
+                require(meter > 0 && meter <= 32 &&
+                    (denominator == 2 || denominator == 4 || denominator == 8 || denominator == 16),
+                    "invalid score time signature");
+                opening = score_header(bpm, requested_key, meter, denominator);
+            }
             const auto limit = std::stoul(opts.get("max-score-tokens", "8192"));
             require(limit > 0 && limit <= 8192, "invalid ABC token budget");
             const auto generated = tokenizer.decode(sample(bin, out, lm, tokenizer, "abc", prefix + opening, {}, limit, seed, greedy));
             const auto end = generated.find("</abc>");
             auto suffix = trim(generated.substr(0, end));
-            if (!opening.empty() || end == std::string::npos) {
+            if ((!guided && !opening.empty()) || end == std::string::npos) {
                 const auto bar = suffix.find_last_of('|');
                 require(bar != std::string::npos, "no complete generated ABC bar");
                 suffix = suffix.substr(0, bar + 1);
             }
             require(!suffix.empty(), "no generated ABC score");
             score = opening + suffix;
+            if (fresh_score) {
+                require(suffix.find('|') != std::string::npos, "no complete generated ABC bar");
+                const auto actual_bpm = abc_bpm(score);
+                require(actual_bpm > 0.0, "planned score is missing a valid tempo");
+                require(requested_bpm.empty() || std::abs(actual_bpm - std::stod(requested_bpm)) <= .01,
+                    "planned score does not match the requested BPM");
+                const auto actual_key = abc_pitch(abc_header(score, "K:"));
+                require(requested_key.empty() || actual_key == abc_pitch(requested_key),
+                    "planned score does not match the requested key");
+                if (guided) {
+                    // A guided score must use the supplied header, with an optional key completed by Flash.
+                    require(abc_header(suffix, "X:").empty(), "Flash restarted the score; try another seed");
+                    require(abc_header(suffix, "Q:").empty() && suffix.find("[Q:") == std::string::npos,
+                        "Flash changed the planned score tempo; try another seed");
+                    require(requested_key.empty() || abc_header(suffix, "K:").empty(),
+                        "Flash changed the planned score key; try another seed");
+                }
+                if (requested_bpm.empty()) fields["bpm"] = number(actual_bpm);
+                if (requested_key.empty()) {
+                    auto key = abc_key_name(actual_key.first, actual_key.second);
+                    if (actual_key.second) key.pop_back();
+                    fields["keyscale"] = key + (actual_key.second ? " minor" : " major");
+                }
+                const auto meter = abc_header(score, "M:");
+                if (const auto slash = meter.find('/'); slash != std::string::npos)
+                    fields["timesignature"] = meter.substr(0, slash);
+                plan = plan_yaml(fields);
+                prefix = chat + "<think>\n" + plan + "</think>\n<abc>\n";
+            }
         }
         write(out / "score.abc", score + "\n");
         prefix += score + "\n</abc>";
     }
+    write(out / "plan.yaml", plan);
+    std::cout << plan;
     prefix += "\n\n";
     write(out / "prefix.txt", prefix);
     if (opts.yes("plan-only")) return;
@@ -416,7 +477,7 @@ void generate(const Options& opts, const fs::path& executable) {
         "\n- timesignature: " + trim(meter) + "\n- keyscale: " + field("keyscale", "N/A") +
         "\n- duration: " + number(std::ceil(duration)) + " seconds\n<|endoftext|>\n";
     const auto lyric = "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n";
-    acemusic::FlashTokenizer dit(models / "dit/tokenizer/tokenizer.json");
+    acemusic::FlashTokenizer dit(models / "dit" / "tokenizer" / "tokenizer.json");
     const auto condition_text = [&](const std::string& name, const std::string& value, size_t max) {
         auto ids = dit.encode(value);
         ids.resize(std::min(ids.size(), max));
@@ -452,16 +513,24 @@ void generate(const Options& opts, const fs::path& executable) {
 } // namespace
 
 int main(int argc, char** argv) {
+    fs::path out;
     try {
         if (argc == 2 && std::string(argv[1]) == "--help") {
             std::cout << "usage: acemusic-generate CAPTION --out DIR [--seconds N] [--models DIR] [--bin DIR]\n"
                          "       [--audio-from WAV --semantic-model MODEL --vae-encoder EXE --vae MODEL --translator MODEL]\n";
             return 0;
         }
-        generate(parse(argc, argv), fs::u8path(argv[0]));
+        const auto options = parse(argc, argv);
+        out = fs::u8path(options.get("out"));
+        generate(options, fs::u8path(argv[0]));
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
+        if (!out.empty()) {
+            // The job runner can surface the driver failure through polling.
+            std::ofstream detail(out / "driver-error.txt");
+            detail << error.what();
+        }
         return 1;
     }
 }
