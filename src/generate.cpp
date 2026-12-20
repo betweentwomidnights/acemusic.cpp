@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <fstream>
@@ -532,6 +533,12 @@ int main(int argc, char** argv) {
         }
         const auto options = parse(argc, argv);
         out = fs::u8path(options.get("out"));
+#ifdef _WIN32
+        // The packaged CUDA backend supports graphs. Keep generation workers
+        // on direct dispatch until their replay path is ready for release.
+        require(_putenv_s("GGML_CUDA_DISABLE_GRAPHS", "1") == 0,
+                "could not configure CUDA direct dispatch");
+#endif
         generate(options, fs::u8path(argv[0]));
         return 0;
     } catch (const std::exception& error) {
