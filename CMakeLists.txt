@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(acemusic_cpp VERSION 0.1.3 LANGUAGES C CXX)
 include(CTest)
+include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 foreach(backend CUDA VULKAN METAL HIP)
@@ -16,6 +17,11 @@ elseif(UNIX)
 endif()
 if(UNIX)
     set(CMAKE_INSTALL_RPATH "${ACEMUSIC_LOADER_PATH}")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GGML_BACKEND_DL)
+        # GGML installs loadable backends next to the executable, with their
+        # shared dependencies in the package's lib directory.
+        list(APPEND CMAKE_INSTALL_RPATH "${ACEMUSIC_LOADER_PATH}/../${CMAKE_INSTALL_LIBDIR}")
+    endif()
 endif()
 add_subdirectory(ggml)
 add_library(acemusic-render STATIC src/render_flow.cpp src/render_decode.cpp src/sample.cpp)
@@ -101,7 +107,6 @@ target_link_libraries(acemusic-condition PRIVATE ggml)
 add_executable(acemusic-flow src/flow.cpp)
 target_link_libraries(acemusic-flow PRIVATE acemusic-render)
 
-include(GNUInstallDirs)
 set(ACEMUSIC_TOOLS acemusic-lm acemusic-condition acemusic-flow acemusic-decode acemusic-score acemusic-splice acemusic-translate-latents acemusic-encode-tokens acemusic-encode-latents acemusic-convert-translator acemusic-generate acemusic-server)
 set_target_properties(${ACEMUSIC_TOOLS} PROPERTIES
     INSTALL_RPATH "${ACEMUSIC_LOADER_PATH}/../${CMAKE_INSTALL_LIBDIR}")

@@ -1,0 +1,73 @@
+name: Linux packaging
+
+on:
+  pull_request:
+    paths:
+      - CMakeLists.txt
+      - ci/package-posix.sh
+      - ci/split-linux-package.sh
+      - .github/workflows/linux-packaging.yml
+      - .github/workflows/release.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to validate against CMakeLists.txt
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.platform }} Vulkan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y glslc libvulkan-dev spirv-headers zip unzip jq binutils
+          if [ "$PLATFORM" = linux-arm64 ]; then
+            sudo apt-get install -y gcc-14 g++-14
+            echo 'CC=gcc-14' >> "$GITHUB_ENV"
+            echo 'CXX=g++-14' >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and verify core and Vulkan archives
+        run: |
+          version="v$(sed -nE 's/^project\(acemusic_cpp VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          [ "$version" != v ] || { echo 'missing CMake project version'; exit 1; }
+          [ -z "$TAG" ] || [ "$TAG" = "$version" ] || { echo "tag $TAG differs from $version"; exit 1; }
+          bash ci/package-posix.sh "$PLATFORM-vulkan" OFF ON "$version"
+          (cd dist-linux && sha256sum -c "SHA256SUMS-$PLATFORM")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acemusic-${{ matrix.platform }}-split
+          path: dist-linux/*
+          if-no-files-found: error
+
+      - name: Keep the portable x64 Vulkan tarball
+        if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: acemusic-linux-x64-vulkan
+          path: acemusic-linux-x64-vulkan.tar.gz
+          if-no-files-found: error

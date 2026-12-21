@@ -16,6 +16,7 @@ fail() { echo "package-posix: $*" >&2; exit 1; }
 platform=${1:?usage: package-posix.sh PLATFORM METAL [VULKAN]}
 metal=${2:?set METAL to ON or OFF}
 vulkan=${3:-OFF}
+split_version=${4:-}
 build="build-release-$platform"
 package="$build/package"
 
@@ -36,9 +37,14 @@ if [ "$(uname -s)" = Darwin ]; then
     echo "notarize  $([ "$notarize" = 1 ] && echo yes || echo no)"
 fi
 
+backends=()
+if [ -n "$split_version" ]; then
+    [ "$(uname -s)" = Linux ] && [ "$vulkan" = ON ] || fail "split packages require Linux and Vulkan"
+    backends=(-DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON)
+fi
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
     -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DACEMUSIC_METAL="$metal" -DACEMUSIC_VULKAN="$vulkan" \
-    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
+    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE "${backends[@]}"
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 cmake --install "$build" --prefix "$package"
@@ -85,6 +91,9 @@ if [ "$status" -ne 1 ]; then
     exit 1
 fi
 tar -czf "acemusic-$platform.tar.gz" -C "$package" .
+if [ -n "$split_version" ]; then
+    bash ci/split-linux-package.sh "${platform%-vulkan}" "$split_version" "$package"
+fi
 
 if [ "$notarize" = 1 ]; then
     zip="$build/acemusic-$platform-notarize.zip"
