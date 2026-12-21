@@ -236,7 +236,7 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
 
 struct Task {
     std::string id, route, body;
-    bool separate_duration = false;
+    bool has_duration_pair = false;
 };
 
 class Jobs {
@@ -258,13 +258,16 @@ public:
         }
         const auto* target_duration = yyjson_obj_get(body, "target_duration");
         const auto* max_duration = yyjson_obj_get(body, "max_duration");
-        const bool separate_duration = target_duration || max_duration;
-        if (separate_duration) {
-            if (request.path == "/transcribe" || yyjson_obj_get(body, "duration")) {
-                fail(response, 400, request.path == "/transcribe" ? "transcription does not take duration limits"
-                    : "use duration or the target_duration and max_duration pair");
-                return;
-            }
+        const bool has_duration_pair = target_duration || max_duration;
+        if (yyjson_obj_get(body, "duration")) {
+            fail(response, 400, "use target_duration and max_duration instead of duration");
+            return;
+        }
+        if (has_duration_pair && request.path == "/transcribe") {
+            fail(response, 400, "transcription does not take duration limits");
+            return;
+        }
+        if (has_duration_pair || request.path == "/generate" || request.path == "/continue") {
             const double target = yyjson_get_num(target_duration), maximum = yyjson_get_num(max_duration);
             if (!yyjson_is_num(target_duration) || !yyjson_is_num(max_duration) ||
                     !(target >= .08 && target <= maximum && maximum <= 600)) {
@@ -285,7 +288,7 @@ public:
         }
         const auto id = random_id();
         auto& job = jobs[id];
-        queue.push_back({id, request.path, request.body, separate_duration});
+        queue.push_back({id, request.path, request.body, has_duration_pair});
         ready.notify_one();
         state(response, id, job);
     }
@@ -377,7 +380,6 @@ private:
         std::vector<std::string> args{executable};
         args.insert(args.end(), common.begin(), common.end());
         args.insert(args.end(), {"--out", out.u8string(), "--report-progress"});
-        double source_seconds = 0;
         if (task.route == "/continue" || task.route == "/cover" || task.route == "/transcribe") {
             auto method = str(body, "continuation_method");
             if (method.empty()) method = yyjson_get_bool(yyjson_obj_get(body, "use_continuation_adapter")) ? "audio" : "score";
@@ -395,12 +397,11 @@ private:
                     throw std::runtime_error("choose raw WAV or pre-encoded audio arrays");
                 const auto source = dir / "source.wav";
                 const auto audio = decode64(str(body, "audio_data"));
-                if (task.route == "/continue" && (task.separate_duration || !yyjson_obj_get(body, "duration"))) {
+                if (task.route == "/continue") {
                     int frames, channels, rate;
                     acemusic::read_wav_planar_bytes(reinterpret_cast<const uint8_t*>(audio.data()), audio.size(),
                                                    "source WAV", frames, channels, rate);
-                    source_seconds = double(frames) / rate;
-                    if (task.separate_duration && yyjson_get_num(yyjson_obj_get(body, "target_duration")) <= source_seconds)
+                    if (yyjson_get_num(yyjson_obj_get(body, "target_duration")) <= double(frames) / rate)
                         throw std::runtime_error("target_duration must exceed the source audio duration");
                 }
                 std::ofstream in(source, std::ios::binary);
@@ -435,33 +436,15 @@ private:
             args.push_back("--generate-score");
         }
 
-        if (task.separate_duration) {
+        if (task.has_duration_pair) {
             for (const auto& [key, flag] : {std::pair{"target_duration", "--seconds"}, {"max_duration", "--max-seconds"}}) {
                 std::ostringstream value;
                 value << std::setprecision(std::numeric_limits<double>::max_digits10) << yyjson_get_num(yyjson_obj_get(body, key));
                 args.insert(args.end(), {flag, value.str()});
             }
-        } else if (!yyjson_obj_get(body, "duration") && (task.route == "/generate" || task.route == "/continue" || !opening.empty())) {
-            const auto* tempo = yyjson_obj_get(body, "bpm");
-            const auto* signature = yyjson_obj_get(body, "meter");
-            const auto* beat_unit = yyjson_obj_get(body, "meter_denominator");
-            const double bpm = tempo ? yyjson_get_num(tempo) : 120;
-            const double meter = signature ? yyjson_get_num(signature) : 4;
-            const double denominator = beat_unit ? yyjson_get_num(beat_unit) : 4;
-            if (!(bpm > 0 && meter > 0 && denominator > 0)) throw std::runtime_error("BPM and meter must be positive");
-            const double bar = 240 * meter / (bpm * denominator);
-            const auto target = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "target_bars")));
-            const auto extra = std::min<uint64_t>(256, yyjson_get_uint(yyjson_obj_get(body, "continuation_bars")));
-            double seconds = 30;
-            if (target) seconds = target * bar;
-            else if (task.route == "/continue") {
-                if (source_seconds <= 0) throw std::runtime_error("encoded continuation requires duration");
-                seconds = source_seconds + (extra ? extra * bar : 8);
-            }
-            args.insert(args.end(), {"--seconds", std::to_string(std::min(600.0, seconds))});
         }
 
-        for (const auto& [key, flag] : {std::pair{"duration", "--seconds"}, {"bpm", "--bpm"},
+        for (const auto& [key, flag] : {std::pair{"bpm", "--bpm"},
                {"meter", "--meter"}, {"meter_denominator", "--meter-denominator"},
                {"seed", "--seed"}, {"steps", "--steps"}, {"crossfade_ms", "--crossfade-ms"}}) {
             auto* value = yyjson_obj_get(body, key);

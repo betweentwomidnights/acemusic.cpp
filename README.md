@@ -168,7 +168,7 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 Send `target_duration` and `max_duration` together as seconds to give the model a target and a separate hard ceiling. Model output can finish earlier or later than the target. Both values must be between 0.08 and 600 seconds, and the target must be at or below the ceiling. For either Continue method, both values are total output seconds including the source. The target must extend past the source. For instance, a 22.5-second source with a target of 34 seconds and a ceiling of 48 seconds asks for about 11.5 seconds of new material and allows up to 25.5.
 
-For existing clients, `duration` still serves as both target and ceiling. Use the pair or `duration` by itself. When neither is supplied, the existing bar and route defaults apply. The CLI uses `--seconds` for the target and optionally `--max-seconds` for the separate ceiling.
+The pair is required for `/generate` and `/continue`. For `/cover` or `/plan` it is optional, so covers can use the source length and plans can choose their own length. Render endpoints reject the former `duration` request field. The CLI uses `--seconds` for the target and optionally `--max-seconds` for the separate ceiling.
 
 For a completed WAV, `meta.duration` is the actual audio length in seconds. `meta.target_duration` and `meta.max_duration` report the controls used, and `meta.finish_reason` is one of the following.
 
@@ -186,7 +186,7 @@ The same route accepts base64 `audio_prefix_tokens` and `audio_prefix_latents` a
 
 ### C++ release entry points
 
-CMake builds and installs every executable: `acemusic-generate`, `acemusic-server`, `acemusic-convert-translator` and the inference stages. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, the total duration, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
+CMake builds and installs every executable: `acemusic-generate`, `acemusic-server`, `acemusic-convert-translator` and the inference stages. Keep them in the same directory and use `--bin` if the other native stages live elsewhere. Raw continuations use `POST /continue` with `continuation_method: "audio"`, `target_duration`, `max_duration`, and base64 WAV data. The CLI and server share the same driver. The C++ driver uses a different noise generator from the earlier Rust driver, so the same seed may select a different take.
 
 ## Remaining inference work
 
