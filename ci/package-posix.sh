@@ -37,14 +37,14 @@ if [ "$(uname -s)" = Darwin ]; then
     echo "notarize  $([ "$notarize" = 1 ] && echo yes || echo no)"
 fi
 
-backends=()
+set --
 if [ -n "$split_version" ]; then
     [ "$(uname -s)" = Linux ] && [ "$vulkan" = ON ] || fail "split packages require Linux and Vulkan"
-    backends=(-DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON)
+    set -- -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON
 fi
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
     -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DACEMUSIC_METAL="$metal" -DACEMUSIC_VULKAN="$vulkan" \
-    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE "${backends[@]}"
+    -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DBUILD_TESTING=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE "$@"
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 cmake --install "$build" --prefix "$package"
