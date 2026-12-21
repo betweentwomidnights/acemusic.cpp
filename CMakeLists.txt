@@ -64,7 +64,13 @@ if(WIN32)
 endif()
 if(BUILD_TESTING)
     add_test(NAME server-props COMMAND acemusic-server --props)
-    set_tests_properties(server-props PROPERTIES PASS_REGULAR_EXPRESSION [["service":"acemusic".*"devices":]])
+    set_tests_properties(server-props PROPERTIES
+        ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS="
+        PASS_REGULAR_EXPRESSION [["service":"acemusic".*"natural_max_seconds":120,.*"devices":]])
+    add_test(NAME server-props-natural-length COMMAND acemusic-server --props)
+    set_tests_properties(server-props-natural-length PROPERTIES
+        ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS=180"
+        PASS_REGULAR_EXPRESSION [["natural_max_seconds":180,]])
     add_executable(acemusic-tokenizer-parity tests/flash_tokenizer_parity.cpp)
     target_link_libraries(acemusic-tokenizer-parity PRIVATE acemusic-text)
     add_executable(acemusic-abi-test tests/abi.c)

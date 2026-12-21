@@ -6,6 +6,8 @@
 #include "wav.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdlib>
 #include <iostream>
 #include <string_view>
 #include <condition_variable>
@@ -26,6 +28,8 @@ using Json = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 using MutJson = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
 constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 constexpr size_t max_body = 64 * 1024 * 1024;
+constexpr int max_render_seconds = 600;
+constexpr int default_natural_seconds = 120;
 
 Json parse(const std::string& text) {
     return Json(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
@@ -133,6 +137,17 @@ std::string service_props() {
     if (!doc) throw std::runtime_error("cannot allocate device properties");
     auto* root = yyjson_mut_doc_get_root(doc.get());
     yyjson_mut_obj_add_str(doc.get(), root, "version", ACEMUSIC_VERSION_STRING);
+    int natural_seconds = default_natural_seconds;
+    if (const char* value = std::getenv("ACEMUSIC_NATURAL_MAX_SECONDS")) {
+        const std::string_view text(value);
+        int seconds = 0;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), seconds);
+        if (error == std::errc{} && end == text.data() + text.size() &&
+            seconds >= default_natural_seconds && seconds <= max_render_seconds) {
+            natural_seconds = seconds;
+        }
+    }
+    yyjson_mut_obj_add_int(doc.get(), root, "natural_max_seconds", natural_seconds);
     auto* devices = yyjson_mut_obj_add_arr(doc.get(), root, "devices");
     static std::once_flag backends;
     std::call_once(backends, ggml_backend_load_all);
@@ -270,7 +285,7 @@ public:
         if (has_duration_pair || request.path == "/generate" || request.path == "/continue") {
             const double target = yyjson_get_num(target_duration), maximum = yyjson_get_num(max_duration);
             if (!yyjson_is_num(target_duration) || !yyjson_is_num(max_duration) ||
-                    !(target >= .08 && target <= maximum && maximum <= 600)) {
+                    !(target >= .08 && target <= maximum && maximum <= max_render_seconds)) {
                 fail(response, 400, "supply numeric target_duration and max_duration with 0.08 <= target_duration <= max_duration <= 600");
                 return;
             }

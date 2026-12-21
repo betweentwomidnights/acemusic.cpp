@@ -168,6 +168,8 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 Send `target_duration` and `max_duration` together as seconds to give the model a target and a separate hard ceiling. Model output can finish earlier or later than the target. Both values must be between 0.08 and 600 seconds, and the target must be at or below the ceiling. For either Continue method, both values are total output seconds including the source. The target must extend past the source. For instance, a 22.5-second source with a target of 34 seconds and a ceiling of 48 seconds asks for about 11.5 seconds of new material and allows up to 25.5.
 
+`/props` advertises `natural_max_seconds` for clients that let the model choose the length. The default is 120 seconds. Set `ACEMUSIC_NATURAL_MAX_SECONDS` to a whole number from 120 to 600 at launch to offer a longer natural render. Clients still send both duration fields, so explicit lengths can use the full API range.
+
 The pair is required for `/generate` and `/continue`. For `/cover` or `/plan` it is optional, so covers can use the source length and plans can choose their own length. Render endpoints reject the former `duration` request field. The CLI uses `--seconds` for the target and optionally `--max-seconds` for the separate ceiling.
 
 For a completed WAV, `meta.duration` is the actual audio length in seconds. `meta.target_duration` and `meta.max_duration` report the controls used, and `meta.finish_reason` is one of the following.
