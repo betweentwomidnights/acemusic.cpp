@@ -1,6 +1,31 @@
 #include "flash_lm.h"
+#include "job_progress.h"
+#include <algorithm>
 #include <cmath>
 #include <fstream>
+
+namespace {
+
+bool write_condition(
+    acemusic::FlashLM& towers, const std::vector<int32_t>& ids, acemusic::Output stage, const char* path
+) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("cannot open condition output");
+    for (size_t pos = 0; pos < ids.size(); pos += 128) {
+        const int count = static_cast<int>(std::min<size_t>(128, ids.size() - pos));
+        auto rows = towers.forward(ids.data() + pos, nullptr, count, stage);
+        if (!std::all_of(rows.begin(), rows.end(), [](float value) { return std::isfinite(value); }))
+            return false;
+        out.write(reinterpret_cast<const char *>(rows.data()), rows.size() * sizeof(float));
+    }
+    out.close();
+    if (!out)
+        throw std::runtime_error("condition write failed");
+    return true;
+}
+
+} // namespace
 
 int main(int argc, char **argv) try {
     if (argc != 6 && argc != 8)
@@ -10,7 +35,10 @@ int main(int argc, char **argv) try {
     using acemusic::Output;
     const Output output[] = {Output::Prompt, Output::Lyrics, Output::MusicEmbedding};
     const int limits[] = {512, 2048, 15000};
-    for (int i = 0; i < (argc == 8 ? 3 : 2); i++) {
+    const int stages = argc == 8 ? 3 : 2;
+    const auto report = acemusic::job_progress_writer(std::filesystem::u8path(argv[4]).parent_path());
+    for (int i = 0; i < stages; i++) {
+        if (report) report("condition", i, stages);
         std::ifstream in(argv[i == 2 ? 6 : i + 2], std::ios::binary | std::ios::ate);
         int64_t bytes = in.tellg();
         if (bytes <= 0 || bytes % 4 || bytes > limits[i] * 4)
@@ -20,18 +48,16 @@ int main(int argc, char **argv) try {
             throw std::runtime_error("short token read");
         if (i == 1)
             towers.reset();
-        std::ofstream out(argv[i == 2 ? 7 : i + 4], std::ios::binary);
-        for (int pos = 0; pos < int(ids.size()); pos += 128) {
-            int count = std::min(128, int(ids.size()) - pos);
-            auto rows = towers.forward(ids.data() + pos, nullptr, count, output[i]);
-            for (float v : rows)
-                if (!std::isfinite(v))
-                    throw std::runtime_error("nonfinite condition");
-            out.write(reinterpret_cast<char *>(rows.data()), rows.size() * 4);
+        const char* destination = argv[i == 2 ? 7 : i + 4];
+        bool finite = write_condition(towers, ids, output[i], destination);
+        if (!finite && output[i] == Output::Lyrics && !towers.on_cpu()) {
+            // Restart from the first token, since the lyric tower carries state across batches.
+            fprintf(stderr, "[condition] nonfinite lyric conditioning on the selected backend; retrying on CPU\n");
+            acemusic::FlashLM cpu_towers(argv[1], 2048, true, "cpu");
+            finite = write_condition(cpu_towers, ids, output[i], destination);
         }
-        out.close();
-        if (!out)
-            throw std::runtime_error("condition write failed");
+        if (!finite)
+            throw std::runtime_error("nonfinite condition");
     }
     return 0;
 } catch (const std::exception &e) {

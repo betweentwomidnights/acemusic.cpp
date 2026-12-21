@@ -6,7 +6,9 @@
 std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
                                        const Floats& music, uint64_t seed, int steps,
                                        bool ab3, const Floats& prefix,
-                                       const StageProgress& progress, FlowOpening opening) {
+                                       const StageProgress& progress, FlowOpening opening,
+                                       const StageProgress& evaluation_progress) {
+    if (steps < 1 || steps > 1000) throw std::runtime_error("invalid flow step count");
     const int total = static_cast<int>(music.size() / 2048);
     // Respect an explicit user override. TF32 rounding compounds across flow steps.
     if (!std::getenv("GGML_CUDA_TF32")) {
@@ -25,6 +27,13 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
     const int prefix_frames = static_cast<int>(prefix.size() / 128);
     const int opening_frames = prefix.empty() && opening == FlowOpening::frames_768
         ? FlashFlow::max_frames : 256;
+    constexpr int new_frames = 512;
+    const int remaining = total - prefix_frames;
+    const int first = std::min(remaining, prefix_frames ? new_frames : opening_frames);
+    const int evaluations = (1 + (remaining - first + new_frames - 1) / new_frames) * (steps + ab3);
+    int evaluated = 0;
+    const int report_stride = std::max(1, evaluations / 100);
+    if (evaluation_progress) evaluation_progress("flow", 0, evaluations);
     std::copy(prefix.begin(), prefix.end(), result.begin());
     // Each following window keeps up to 240 frames fixed, revisits the last
     // 16, then generates up to 512 new ones.
@@ -32,7 +41,7 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
         if (progress) progress("flow", done, total);
         int overlap = std::min(done, 256);
         int begin = done - overlap;
-        int end = std::min(total, done + (done ? 512 : opening_frames));
+        int end = std::min(total, done + (done ? new_frames : opening_frames));
         int redo = done == prefix_frames ? 0 : std::min(16, overlap);
         int locked = overlap - redo;
         Floats codes(music.begin() + begin * 2048, music.begin() + end * 2048);
@@ -44,7 +53,10 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
             // every evaluation, including the initial midpoint prediction.
             for (int k = 0; k < locked * 128; k++)
                 x[k] = (1 - t) * previous[k] + t * noise[k];
-            return flow(x, t);
+            auto velocity = flow(x, t);
+            if (evaluation_progress && (++evaluated % report_stride == 0 || evaluated == evaluations))
+                evaluation_progress("flow", evaluated, evaluations);
+            return velocity;
         };
         auto window = solve_flow(predict, noise, steps, ab3);
         for (int j = 0; j < redo; j++) {

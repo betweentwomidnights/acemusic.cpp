@@ -152,7 +152,7 @@ Call the ABI on a background worker, with input memory held until it returns. Th
 
 ## Local HTTP server
 
-Run `bin/acemusic-server --models models`. For a source build, pass the CMake binaries with `--bin`. The server listens on loopback port 8087 and runs one generation at a time. Use `GET /health` and `GET /props` for discovery. The job API follows YuE2's session and polling conventions.
+Run `bin/acemusic-server --models models`. For a source build, pass the CMake binaries with `--bin`. The server listens on loopback port 8087 and runs one generation at a time. Use `GET /health` and `GET /props` for discovery. Run `acemusic-server --props` for the same device inventory as JSON without starting a listener or loading model weights. The job API follows YuE2's session and polling conventions.
 
 | Request | JSON fields |
 |---|---|
@@ -161,10 +161,12 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 | `POST /plan` | `prompt`, optional `duration`, optional `abc_prefix` |
 | `POST /cover` | `prompt`, base64 WAV `audio_data`, optional `duration` |
 | `POST /continue` | `prompt`, total `duration`, base64 WAV `audio_data`. Defaults to score continuation. |
-| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
+| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. `progress` is the overall integer percentage, and `stage`, `step`, and `total_steps` describe the current phase. A zero total means that phase has no counter. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
 | `POST /cancel/<id>` | Mark the job cancelled and terminate the worker process tree if running. |
 
 When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
+
+Send `generate_score: true` for Flash to write a score. With `bpm` or `key` set, the driver supplies an ABC header before sampling and checks the resulting score before rendering audio. Keys use a tonic and major or minor, such as `D minor`. Send `meter` and `meter_denominator` for a signature such as 6/8. `/props` reports this feature as `validated_score_planning`. These controls guide the audio synthesis. Rendered note timing may still drift from the score.
 
 Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server uses the same 200 ms early handoff and restores the opening by default. Response metadata reports the full token prefix as `audio_prefix_frames` and the fixed waveform prefix as `flow_prefix_frames` (40 ms per frame). Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
 
