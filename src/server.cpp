@@ -1,5 +1,7 @@
 #include "stage_process.h"
 #include "job_progress.h"
+#include "score_midi.h"
+#include "score_transform.h"
 #include "ggml-backend.h"
 #include "httplib.h"
 #include "yyjson.h"
@@ -7,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -30,6 +33,11 @@ constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 constexpr size_t max_body = 64 * 1024 * 1024;
 constexpr int max_render_seconds = 600;
 constexpr int default_natural_seconds = 120;
+constexpr size_t max_transform_bytes = 1024 * 1024;
+
+// Listed by /health and /props, so an editor offers only what this server applies.
+constexpr const char* score_transforms[] = {"half_time", "double_time", "transpose",
+                                            "melody_to_instrument", "swap_lanes", "drop_chords"};
 
 Json parse(const std::string& text) {
     return Json(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
@@ -129,14 +137,20 @@ void send(httplib::Response& response, yyjson_mut_doc* doc, int status = 200) {
     response.set_content(std::string(json.get(), size), "application/json");
 }
 
+void add_score_transforms(yyjson_mut_doc* doc, yyjson_mut_val* root) {
+    auto* list = yyjson_mut_obj_add_arr(doc, root, "score_transforms");
+    for (const auto* op : score_transforms) yyjson_mut_arr_add_str(doc, list, op);
+}
+
 // Shared by HTTP discovery and the installer's model-free one-shot probe.
 std::string service_props() {
-    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"separate_duration_limits":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
+    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"separate_duration_limits":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe","/score/transform"]})";
     const auto props = parse(capabilities);
     MutJson doc(yyjson_doc_mut_copy(props.get(), nullptr), yyjson_mut_doc_free);
     if (!doc) throw std::runtime_error("cannot allocate device properties");
     auto* root = yyjson_mut_doc_get_root(doc.get());
     yyjson_mut_obj_add_str(doc.get(), root, "version", ACEMUSIC_VERSION_STRING);
+    add_score_transforms(doc.get(), root);
     int natural_seconds = default_natural_seconds;
     if (const char* value = std::getenv("ACEMUSIC_NATURAL_MAX_SECONDS")) {
         const std::string_view text(value);
@@ -187,15 +201,86 @@ void fail(httplib::Response& response, int status, const std::string& error) {
     send(response, doc.get(), status);
 }
 
+void health(httplib::Response& response) {
+    MutJson doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+    auto* root = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), root);
+    yyjson_mut_obj_add_bool(doc.get(), root, "success", true);
+    yyjson_mut_obj_add_str(doc.get(), root, "status", "ok");
+    add_score_transforms(doc.get(), root);
+    send(response, doc.get());
+}
+
+// A score editor's buttons. No job and no model, so it answers during a render.
+void transform_score(const httplib::Request& request, httplib::Response& response) {
+    const auto body = parse(request.body);
+    auto* fields = body ? yyjson_doc_get_root(body.get()) : nullptr;
+    if (!yyjson_is_obj(fields)) { fail(response, 400, "expected JSON object"); return; }
+    const auto abc = str(fields, "abc"), op = str(fields, "op");
+    if (abc.empty()) { fail(response, 400, "abc is required"); return; }
+    if (abc.size() > max_transform_bytes) { fail(response, 400, "abc is larger than the 1 MB a quick edit takes"); return; }
+    std::string result;
+    acemusic::ScoreSummary summary;
+    try {
+        if (op == "half_time") result = acemusic::scale_abc_tempo(abc, .5);
+        else if (op == "double_time") result = acemusic::scale_abc_tempo(abc, 2.);
+        else if (op == "transpose") {
+            auto* value = yyjson_obj_get(fields, "semitones");
+            const double semitones = yyjson_get_num(value);
+            if (!yyjson_is_num(value) || semitones != std::floor(semitones) || std::abs(semitones) > 24)
+                throw std::invalid_argument("transpose needs semitones, a whole number from -24 to 24");
+            result = acemusic::transpose_abc(abc, static_cast<int>(semitones));
+        }
+        else if (op == "melody_to_instrument") result = acemusic::move_abc_melody_to_instrument(abc);
+        else if (op == "swap_lanes") result = acemusic::swap_abc_lanes(abc);
+        else if (op == "drop_chords") result = acemusic::drop_abc_chords(abc);
+        else throw std::invalid_argument("op must be half_time, double_time, transpose, melody_to_instrument, swap_lanes, or drop_chords");
+        summary = acemusic::summarize_abc(result);
+    } catch (const std::exception& error) {
+        fail(response, 400, error.what());
+        return;
+    }
+    MutJson doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+    auto* root = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), root);
+    yyjson_mut_obj_add_bool(doc.get(), root, "success", true);
+    yyjson_mut_obj_add_strcpy(doc.get(), root, "op", op.c_str());
+    yyjson_mut_obj_add_bool(doc.get(), root, "changed", result != abc);
+    yyjson_mut_obj_add_uint(doc.get(), root, "bars", summary.bars);
+    yyjson_mut_obj_add_real(doc.get(), root, "bpm", summary.bpm);
+    yyjson_mut_obj_add_strncpy(doc.get(), root, "abc", result.data(), result.size());
+    send(response, doc.get());
+}
+
 struct Job {
     std::string status = "queued";
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-    std::string error, wav, plan, abc, midi, events, finish_reason;
+    std::string error, wav, plan, abc, rendered_abc, midi, events, finish_reason;
+    std::map<std::string, std::string> midi_files;  // name to base64
     fs::path progress_path;
     acemusic::JobProgress progress;
     uint64_t seed = 0, prefix = 0, flow_prefix = 0, frames = 0;
     double target_duration = 0.0, max_duration = 0.0;
 };
+
+// Adds the score's MIDI, cut to the bars the audio covers. Flash can write a
+// score outside the two-voice dialect. It renders without MIDI.
+void add_midi(Job& job) {
+    if (job.abc.empty()) return;
+    try {
+        const auto score = job.frames ? acemusic::trim_abc(job.abc, job.frames / 25.0) : job.abc;
+        const auto midi = acemusic::score_midi(score);
+        if (job.frames) job.rendered_abc = score;
+        if (job.midi.empty()) job.midi = encode64(midi.transcription);
+        job.midi_files = {{"transcription.mid", job.midi},
+                          {"melody.mid", encode64(midi.melody)},
+                          {"melody_vocal.mid", encode64(midi.vocal)},
+                          {"melody_instrumental.mid", encode64(midi.instrumental)}};
+        if (!midi.chords.empty()) job.midi_files["chords.mid"] = encode64(midi.chords);
+    } catch (const std::exception& error) {
+        std::cerr << "no MIDI for this score: " << error.what() << '\n';
+    }
+}
 
 void state(httplib::Response& response, const std::string& id, const Job& job) {
     MutJson doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
@@ -226,11 +311,17 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
             auto* original = yyjson_doc_get_root(events.get());
             yyjson_mut_obj_add_val(doc.get(), root, "events", yyjson_val_mut_copy(doc.get(), original));
             yyjson_mut_obj_add_real(doc.get(), root, "duration", yyjson_get_num(yyjson_obj_get(original, "duration_seconds")));
-            put("midi_data", job.midi);
         } else {
             put("plan_yaml", job.plan);
         }
         put("abc", job.abc);
+        if (!job.rendered_abc.empty()) put("rendered_abc", job.rendered_abc);
+        if (!job.midi.empty()) put("midi_data", job.midi);
+        if (!job.midi_files.empty()) {
+            auto* files = yyjson_mut_obj_add_obj(doc.get(), root, "midi_files");
+            for (const auto& [name, data] : job.midi_files)
+                yyjson_mut_obj_add_strncpy(doc.get(), files, name.c_str(), data.data(), data.size());
+        }
         if (!job.wav.empty()) {
             put("audio_format", "wav");
             put("audio_data", job.wav);
@@ -491,6 +582,7 @@ private:
             result.abc = read(out / "transcription.abc");
             result.events = read(out / "events.json");
             result.midi = encode64(read(out / "transcription.mid"));
+            add_midi(result);
             return result;
         }
         result.plan = read(out / "plan.yaml");
@@ -509,6 +601,7 @@ private:
             result.target_duration = yyjson_get_num(yyjson_obj_get(data, "target_duration"));
             result.max_duration = yyjson_get_num(yyjson_obj_get(data, "max_duration"));
         }
+        add_midi(result);
         return result;
     }
 
@@ -549,9 +642,8 @@ int main(int argc, char** argv) {
         Jobs jobs((fs::absolute(fs::u8path(argv[0])).parent_path() / driver).u8string(), std::move(common));
         httplib::Server server;
         server.set_payload_max_length(max_body);
-        server.Get("/health", [](const auto&, auto& response) {
-            response.set_content("{\"success\":true,\"status\":\"ok\"}", "application/json");
-        });
+        server.Get("/health", [](const auto&, auto& response) { health(response); });
+        server.Post("/score/transform", transform_score);
         server.Get("/props", [](const auto&, auto& response) {
             response.set_content(service_props(), "application/json");
         });

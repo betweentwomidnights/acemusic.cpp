@@ -1,0 +1,160 @@
+// Adapted from yue2.cpp (MIT, betweentwomidnights).
+// The score editor's transforms, on one small score: E flat major, a Vocal note
+// tied across the barline, chords on Vocal, and a multi-bar rest on Ins.
+#include "score_transform.h"
+
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+std::string score(const std::string & key, const std::string & tempo,
+                  const std::string & vocal, const std::string & ins) {
+    return "X:1\nL:1/32\nM:4/4\nK:" + key + "\nQ:1/4=" + tempo + "\n"
+        "V: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\n"
+        "V: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\n"
+        "% verse\n"
+        "V: Vocal\n" + vocal + "\n"
+        "V: Ins\n" + ins + "\n";
+}
+
+template <typename Call>
+bool rejects(Call call) {
+    try {
+        (void)call();
+    } catch (const std::invalid_argument &) {
+        return true;
+    }
+    return false;
+}
+
+void check(const std::string & got, const std::string & expected) {
+    if (got != expected) {
+        std::printf("got:\n%s\nexpected:\n%s\n", got.c_str(), expected.c_str());
+        std::fflush(stdout);
+    }
+    assert(got == expected);
+}
+
+} // namespace
+
+int main() {
+    // In E flat: e, f and g are Eb5, F5 and G5; E, is Eb3.
+    const auto source = score("Eb", "100",
+        "\"Eb\"e8 f8 g16-|\"Cm\"g16 z16|",
+        "E,32|Z1|");
+
+    // Tempo: only the Q: line moves.
+    check(acemusic::scale_abc_tempo(source, 0.5), score("Eb", "50",
+        "\"Eb\"e8 f8 g16-|\"Cm\"g16 z16|", "E,32|Z1|"));
+    check(acemusic::scale_abc_tempo(source, 2.0), score("Eb", "200",
+        "\"Eb\"e8 f8 g16-|\"Cm\"g16 z16|", "E,32|Z1|"));
+    const auto quarter = acemusic::scale_abc_tempo(acemusic::scale_abc_tempo(source, 0.5), 0.5);
+    assert(rejects([&] { return acemusic::scale_abc_tempo(quarter, 0.5); }));  // 13 bpm
+    assert(rejects([&] { return acemusic::scale_abc_tempo(score("C", "300", "z32|", "z32|"), 2.0); }));
+
+    // Flash writes fractional tempos, and they scale without rounding.
+    check(acemusic::scale_abc_tempo(score("C", "120.5", "z32|", "z32|"), 0.5),
+          score("C", "60.25", "z32|", "z32|"));
+    check(acemusic::scale_abc_tempo(score("C", "118", "z32|", "z32|"), 112.0 / 118.0),
+          score("C", "112", "z32|", "z32|"));
+
+    // Up a whole tone: E flat major becomes F major, and so do its chords.
+    check(acemusic::transpose_abc(source, 2), score("F", "100",
+        "\"F\"=f8=g8=a16-|\"Dm\"=a16z16|",
+        "=F,32|Z1|"));
+    // Up a semitone: the key is spelled E, the chord C#m, the notes in sharps.
+    check(acemusic::transpose_abc(source, 1), score("E", "100",
+        "\"E\"=e8^f8^g16-|\"C#m\"^g16z16|",
+        "=E,32|Z1|"));
+    // A whole octave leaves the key and chords alone and moves only notes.
+    check(acemusic::transpose_abc(source, 12), score("Eb", "100",
+        "\"Eb\"_e'8=f'8=g'16-|\"Cm\"=g'16z16|",
+        "_E32|Z1|"));
+    // Down again lands on the same notes, spelled explicitly, and on chord
+    // symbols in sharps, as SheetSage2 writes them: Eb comes back as D#.
+    check(acemusic::transpose_abc(acemusic::transpose_abc(source, 2), -2), score("Eb", "100",
+        "\"D#\"_e8=f8=g16-|\"Cm\"=g16z16|",
+        "_E,32|Z1|"));
+    assert(acemusic::transpose_abc(source, 0) == source);
+    assert(rejects([&] { return acemusic::transpose_abc(source, 25); }));
+    assert(rejects([&] {
+        return acemusic::transpose_abc(score("C", "100", "c''''32|", "z32|"), 12);
+    }));
+
+    // Swap: the bass is sung and the melody played; chords stay on Vocal, and
+    // the melody's tie into the second bar opens the Ins multi-bar rest.
+    check(acemusic::swap_abc_lanes(source), score("Eb", "100",
+        "\"Eb\"_E,32|\"Cm\"z32|",
+        "_e8=f8=g16-|=g16z16|"));
+    const auto silent = score("C", "100", "\"C\"z32|", "Z1|");
+    assert(acemusic::swap_abc_lanes(silent) == silent);
+
+    // Melody to instrument: the sung bars move down, Ins is trimmed around
+    // them, and the chords stay over rests. G, is held on both sides of the f.
+    check(acemusic::move_abc_melody_to_instrument(score("Bb", "120",
+        "\"Eb\"z16 f16-|f16 z16|z32|c32|", "G,32-|G,32|Z2|")), score("Bb", "120",
+        "\"Eb\"z32|z32|z32|z32|", "=G,16=f16-|=f16=G,16|z32|=c32|"));
+    assert(acemusic::move_abc_melody_to_instrument(silent) == silent);
+
+    // Drop chords: nothing else in the bar moves, spacing included.
+    check(acemusic::drop_abc_chords(source), score("Eb", "100",
+        "e8 f8 g16-|g16 z16|",
+        "E,32|Z1|"));
+    const auto chordless = acemusic::drop_abc_chords(source);
+    assert(acemusic::drop_abc_chords(chordless) == chordless);
+
+    assert(rejects([&] { return acemusic::drop_abc_chords("X:1\nM:4/4\nK:C\nC4|\n"); }));
+
+    // Read as upstream's ABC tools read the dialect. A tie's unmarked
+    // continuation keeps the tied accidental across the barline: one F#.
+    const auto tied = score("C", "100", "z16^F16-|F32|", "z32|z32|");
+    check(acemusic::transpose_abc(tied, 2), score("D", "100", "z16^G16-|^G32|", "z32|z32|"));
+    // A bar's accidental reaches its letter in every octave: both are F#.
+    check(acemusic::swap_abc_lanes(score("C", "100", "^F8f8z16|", "z32|")),
+          score("C", "100", "z32|", "^F8^f8z16|"));
+
+    // What the dialect leaves out is refused by name.
+    const auto message = [](auto call) -> std::string {
+        try {
+            (void)call();
+        } catch (const std::invalid_argument & error) {
+            return error.what();
+        }
+        return {};
+    };
+    const auto third = score("C", "100", "z32|", "z32|") + "V: Bass\nz32|\n";
+    assert(message([&] { return acemusic::swap_abc_lanes(third); }).find("V: Bass") != std::string::npos);
+    assert(message([&] { return acemusic::swap_abc_lanes(score("C", "100", "[ceg]32|", "z32|")); })
+               .find("stacked notes like [ceg]") != std::string::npos);
+    assert(message([&] { return acemusic::swap_abc_lanes(score("C", "100", "c32|]", "z32|]")); })
+               .find("|]") != std::string::npos);
+    const auto lyrics = score("C", "100", "c32|", "z32|") + "w: la\n";
+    assert(message([&] { return acemusic::swap_abc_lanes(lyrics); }).find("w:") != std::string::npos);
+
+    // Trim to the audio. At 120 bpm a 4/4 bar is two seconds.
+    const auto song = score("C", "120", "\"C\"c32-|c32|\"G\"d32|", "Z3|") +
+        "% chorus\nV: Vocal\ne32|f32|\nV: Ins\nC,32|D,32|\n";
+    check(acemusic::trim_abc(song, 2.0), score("C", "120", "\"C\"c32|", "Z1|"));
+    check(acemusic::trim_abc(song, 2.1), score("C", "120", "\"C\"c32|", "Z1|"));
+    check(acemusic::trim_abc(song, 2.5), score("C", "120", "\"C\"c32-|c32|", "Z2|"));
+    check(acemusic::trim_abc(song, 8.0), score("C", "120", "\"C\"c32-|c32|\"G\"d32|", "Z3|") +
+        "% chorus\nV: Vocal\ne32|\nV: Ins\nC,32|\n");
+    assert(acemusic::trim_abc(song, 10.0) == song && acemusic::trim_abc(song, 60.0) == song);
+    assert(acemusic::summarize_abc(song).bars == 5 && acemusic::summarize_abc(song).bpm == 120.0);
+
+    // One long section: every bar used to scan the whole lane.
+    std::string vocal, ins;
+    for (int bar = 0; bar < 20000; ++bar) {
+        vocal += "\"C\"c8d8e8f8|";
+        ins += "C,16-C,16|";
+    }
+    const auto long_score = score("C", "100", vocal, ins);
+    (void)acemusic::transpose_abc(long_score, 1);
+    (void)acemusic::swap_abc_lanes(long_score);
+    (void)acemusic::trim_abc(long_score, 1000.0);
+    return 0;
+}

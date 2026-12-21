@@ -20,7 +20,7 @@ std::string trim(const std::string & value);
 std::vector<std::string> split_lines(const std::string & text);
 
 // Key-signature alterations for C D E F G A B; all zero for a key the table
-// does not know, exactly as score_midi.cpp reads it.
+// does not know.
 std::array<int, 7> key_accidentals(const std::string & key);
 
 struct Span {
@@ -57,8 +57,15 @@ struct Voice {
 // notes that start before some later tick, the ones that can reach a span.
 std::size_t first_reaching(const std::vector<Span> & notes, std::uint64_t tick);
 
+struct MeterChange { std::uint64_t tick = 0; std::uint32_t numerator = 4, denominator = 4; };
+
+// Timeline facts are read from the Vocal lane; both lanes write the same ones.
 struct Parsed {
     std::uint32_t unit_denominator = 32;
+    double quarter_bpm = 120.0;       // Q:, as quarter notes per minute
+    std::vector<MeterChange> meters;  // from tick 0
+    std::vector<Mark> keys;           // key names, from tick 0
+    std::vector<Mark> sections;       // "% verse" labels
     std::array<Voice, 2> voices;  // Vocal, Ins
     std::vector<std::vector<std::string>> line_segments;  // per line; empty for non-music
 
