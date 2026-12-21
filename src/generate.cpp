@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -187,7 +188,7 @@ struct Options {
 
 Options parse(int argc, char** argv) {
     const std::set<std::string> values{
-        "models", "bin", "out", "plan", "seconds", "bpm", "key", "meter", "meter-denominator", "language", "lyrics",
+        "models", "bin", "out", "plan", "seconds", "max-seconds", "bpm", "key", "meter", "meter-denominator", "language", "lyrics",
         "seed", "steps", "solver", "max-tokens", "audio-from", "semantic-model", "vae-encoder",
         "vae-device", "vae-threads", "vae", "translator", "crossfade-ms",
         "audio-prefix-tokens", "audio-prefix-latents", "restore-source",
@@ -215,7 +216,8 @@ Options parse(int argc, char** argv) {
 
 std::vector<uint32_t> sample(const fs::path& bin, const fs::path& out, const fs::path& model, const acemusic::FlashTokenizer& tokenizer,
                              const std::string& stage, const std::string& prefix,
-                             const std::vector<uint32_t>& codes, size_t limit, uint32_t seed, bool greedy) {
+                             const std::vector<uint32_t>& codes, size_t limit, uint32_t seed, bool greedy,
+                             const fs::path& stop_file = {}) {
     const auto prompt = tokenizer.encode(prefix);
     std::vector<int32_t> ids(prompt.begin(), prompt.end());
     for (auto code : codes) ids.push_back(static_cast<int32_t>(248077 + code));
@@ -235,9 +237,11 @@ std::vector<uint32_t> sample(const fs::path& bin, const fs::path& out, const fs:
         stream.close();
         require(static_cast<bool>(stream), "cannot write LM request");
     }
-    acemusic::run_process({tool(bin, "acemusic-lm"), model.u8string(), request.u8string(),
-                          output.u8string(), stage, std::to_string(limit), std::to_string(seed), "128",
-                          greedy ? "0" : stage == "abc" ? "0.7" : "1"});
+    std::vector<std::string> args{tool(bin, "acemusic-lm"), model.u8string(), request.u8string(),
+                                  output.u8string(), stage, std::to_string(limit), std::to_string(seed), "128",
+                                  greedy ? "0" : stage == "abc" ? "0.7" : "1"};
+    if (!stop_file.empty()) args.push_back(stop_file.u8string());
+    acemusic::run_process(std::move(args));
     fs::remove(request);
     const auto raw = text(output);
     fs::remove(output);
@@ -248,6 +252,21 @@ std::vector<uint32_t> sample(const fs::path& bin, const fs::path& out, const fs:
 }
 
 void generate(const Options& opts, const fs::path& executable) {
+    const bool separate_duration = opts.flags.count("max-seconds") != 0;
+    double explicit_target = 0.0, explicit_ceiling = 0.0;
+    if (separate_duration) {
+        require(opts.flags.count("seconds") != 0, "--max-seconds requires --seconds");
+        const auto seconds = [](const std::string& value) {
+            size_t used = 0;
+            const double result = std::stod(value, &used);
+            require(used == value.size() && result >= .08 && result <= 600,
+                    "target and maximum duration must be 0.08-600 seconds");
+            return result;
+        };
+        explicit_target = seconds(opts.get("seconds"));
+        explicit_ceiling = seconds(opts.get("max-seconds"));
+        require(explicit_target <= explicit_ceiling, "target duration must not exceed maximum duration");
+    }
     const auto models = fs::u8path(opts.get("models", "models"));
     const auto bin = fs::u8path(opts.get("bin", fs::absolute(executable).parent_path().u8string()));
     const auto out = fs::u8path(opts.get("out"));
@@ -341,8 +360,10 @@ void generate(const Options& opts, const fs::path& executable) {
         fields["timesignature"] = meter.substr(0, meter.find('/'));
     for (const auto& [flag, key] : {std::pair{"bpm", "bpm"}, {"key", "keyscale"}, {"meter", "timesignature"}, {"language", "language"}})
         if (!opts.get(flag).empty()) fields[key] = opts.get(flag);
-    const auto duration = std::stod(opts.get("seconds", !cover.empty() && source_duration > 0 ? number(source_duration) : fields["duration"]));
+    const auto duration = separate_duration ? explicit_target
+        : std::stod(opts.get("seconds", !cover.empty() && source_duration > 0 ? number(source_duration) : fields["duration"]));
     require(duration >= .08 && duration <= 600, "duration must be 0.08-600 seconds");
+    const auto ceiling = separate_duration ? explicit_ceiling : duration;
     fields["duration"] = number(duration);
     auto plan = plan_yaml(fields);
     require(arrange.empty() || duration > source_duration, "arrangement duration must exceed the opening WAV");
@@ -459,17 +480,35 @@ void generate(const Options& opts, const fs::path& executable) {
     }
     require(restore.empty() || flow_frames > 0, "restoration requires an encoded prefix");
     const size_t prefix_frames = music.size();
+    if (separate_duration && prefix_frames)
+        require(duration > prefix_frames / 25.0, "target duration must exceed the encoded prefix");
     const auto maximum = std::stoul(opts.get("max-tokens", "15000"));
     require(maximum > 0 && maximum <= 15000, "invalid music token budget");
-    const size_t limit = std::min<size_t>(static_cast<size_t>(duration * 25), maximum);
-    require(limit > prefix_frames, "requested duration must exceed the encoded prefix");
-    const auto codes = sample(bin, out, lm, tokenizer, "music", prefix, music, limit - prefix_frames, seed, greedy);
+    auto duration_frames = static_cast<size_t>(ceiling * 25);
+    if (separate_duration) {
+        // Compare in seconds to account for rounding at exact frame boundaries.
+        if ((duration_frames + 1) / 25.0 <= ceiling) ++duration_frames;
+        if (duration_frames / 25.0 > ceiling) --duration_frames;
+    }
+    const size_t limit = std::min<size_t>(duration_frames, maximum);
+    require(limit > prefix_frames, "maximum duration or token budget must exceed the encoded prefix");
+    const auto budget = limit - prefix_frames;
+    const auto stop_file = out / "music-stop.txt";
+    const auto codes = sample(bin, out, lm, tokenizer, "music", prefix, music, budget, seed, greedy, stop_file);
+    const auto stop = text(stop_file);
+    require((stop == "eos" && codes.size() < budget) || (stop == "limit" && codes.size() == budget),
+            "invalid music stopping result");
     require(!codes.empty(), "model immediately ended music generation");
+    const auto* finish_reason = stop == "eos" ? "eos" : maximum < duration_frames ? "token_limit" : "duration_limit";
     music.insert(music.end(), codes.begin(), codes.end());
     write_ids(out / "music.i32", music);
-    write(out / "condition.json", "{\"seed\":" + std::to_string(seed) + ",\"music_frames\":" +
-        std::to_string(music.size()) + ",\"audio_prefix_frames\":" + std::to_string(prefix_frames) +
-        ",\"flow_prefix_frames\":" + std::to_string(flow_frames) + ",\"width\":2048}\n");
+    std::ostringstream metadata;
+    metadata << std::setprecision(std::numeric_limits<double>::max_digits10)
+             << "{\"seed\":" << seed << ",\"music_frames\":" << music.size()
+             << ",\"audio_prefix_frames\":" << prefix_frames << ",\"flow_prefix_frames\":" << flow_frames
+             << ",\"width\":2048,\"target_duration\":" << duration << ",\"max_duration\":" << ceiling
+             << ",\"finish_reason\":\"" << finish_reason << "\"}\n";
+    write(out / "condition.json", metadata.str());
 
     const auto field = [&](const std::string& key, const std::string& fallback) {
         const auto it = fields.find(key);
@@ -528,6 +567,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--help") {
             std::cout << "usage: acemusic-generate CAPTION --out DIR [--seconds N] [--models DIR] [--bin DIR]\n"
+                         "       [--max-seconds MAX for a separate hard ceiling]\n"
                          "       [--audio-from WAV --semantic-model MODEL --vae-encoder EXE --vae MODEL --translator MODEL]\n";
             return 0;
         }

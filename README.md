@@ -158,15 +158,25 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 
 | Request | JSON fields |
 |---|---|
-| `POST /generate` | `prompt`, `duration` in seconds, optional `lyrics`, `seed`, `key`, `bpm`, `abc` or `abc_prefix` |
+| `POST /generate` | `prompt`, duration controls below, optional `lyrics`, `seed`, `key`, `bpm`, `abc` or `abc_prefix` |
 | `POST /transcribe` | Base64 WAV `audio_data`. Returns ABC, events and MIDI through polling. |
-| `POST /plan` | `prompt`, optional `duration`, optional `abc_prefix` |
-| `POST /cover` | `prompt`, base64 WAV `audio_data`, optional `duration` |
-| `POST /continue` | `prompt`, total `duration`, base64 WAV `audio_data`. Defaults to score continuation. |
+| `POST /plan` | `prompt`, optional duration controls and `abc_prefix` |
+| `POST /cover` | `prompt`, base64 WAV `audio_data`, optional duration controls |
+| `POST /continue` | `prompt`, total duration controls, base64 WAV `audio_data`. Defaults to score continuation. |
 | `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. `progress` is the overall integer percentage, and `stage`, `step`, and `total_steps` describe the current phase. A zero total means that phase has no counter. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
 | `POST /cancel/<id>` | Mark the job cancelled and terminate the worker process tree if running. |
 
-When no duration is specified, bar counts are converted to approximate seconds using the supplied tempo and meter or 120 BPM in 4/4.
+Send `target_duration` and `max_duration` together as seconds to give the model a target and a separate hard ceiling. Model output can finish earlier or later than the target. Both values must be between 0.08 and 600 seconds, and the target must be at or below the ceiling. For either Continue method, both values are total output seconds including the source. The target must extend past the source. For instance, a 22.5-second source with a target of 34 seconds and a ceiling of 48 seconds asks for about 11.5 seconds of new material and allows up to 25.5.
+
+For existing clients, `duration` still serves as both target and ceiling. Use the pair or `duration` by itself. When neither is supplied, the existing bar and route defaults apply. The CLI uses `--seconds` for the target and optionally `--max-seconds` for the separate ceiling.
+
+For a completed WAV, `meta.duration` is the actual audio length in seconds. `meta.target_duration` and `meta.max_duration` report the controls used, and `meta.finish_reason` is one of the following.
+
+- `eos` means the sampler selected an end-of-song token.
+- `duration_limit` means the sampler reached the ceiling, rounded down to a 25 Hz frame boundary.
+- `token_limit` means a lower worker token budget ended the render first. This can occur with an explicit CLI `--max-tokens` limit.
+
+Polls for active, cancelled, failed, or non-audio jobs use the existing status fields. `/props` advertises the new contract with `separate_duration_limits: true`.
 
 Send `generate_score: true` for Flash to write a score. With `bpm` or `key` set, the driver supplies an ABC header before sampling and checks the resulting score before rendering audio. Keys use a tonic and major or minor, such as `D minor`. Send `meter` and `meter_denominator` for a signature such as 6/8. `/props` reports this feature as `validated_score_planning`. These controls guide the audio synthesis. Rendered note timing may still drift from the score.
 

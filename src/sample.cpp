@@ -28,7 +28,7 @@ acemusic::SampleResult acemusic::sample_tokens(
             scores.resize(stage == "abc" ? 248044 : music_base);
         int32_t id = cfg.draw(std::move(scores), history, rng);
         if (music && id >= music_count)
-            break;
+            return {std::move(generated), {}, true};
         history.push_back(id);
         generated.push_back(id);
         if (!music && (id == 248044 || id == 248046 || (stage == "plan" && id == 248069)))

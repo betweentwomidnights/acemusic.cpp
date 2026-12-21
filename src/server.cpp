@@ -11,9 +11,12 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <random>
+#include <sstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -124,7 +127,7 @@ void send(httplib::Response& response, yyjson_mut_doc* doc, int status = 200) {
 
 // Shared by HTTP discovery and the installer's model-free one-shot probe.
 std::string service_props() {
-    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
+    constexpr char capabilities[] = R"({"service":"acemusic","success":true,"model":"ACE Music V1 Flash","audio_formats":["wav"],"sample_rate":48000,"channels":2,"validated_score_planning":true,"separate_duration_limits":true,"continuation_methods":["score","audio","audio_prefix"],"routes":["/generate","/plan","/continue","/cover","/transcribe"]})";
     const auto props = parse(capabilities);
     MutJson doc(yyjson_doc_mut_copy(props.get(), nullptr), yyjson_mut_doc_free);
     if (!doc) throw std::runtime_error("cannot allocate device properties");
@@ -172,10 +175,11 @@ void fail(httplib::Response& response, int status, const std::string& error) {
 struct Job {
     std::string status = "queued";
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-    std::string error, wav, plan, abc, midi, events;
+    std::string error, wav, plan, abc, midi, events, finish_reason;
     fs::path progress_path;
     acemusic::JobProgress progress;
     uint64_t seed = 0, prefix = 0, flow_prefix = 0, frames = 0;
+    double target_duration = 0.0, max_duration = 0.0;
 };
 
 void state(httplib::Response& response, const std::string& id, const Job& job) {
@@ -217,6 +221,9 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
             put("audio_data", job.wav);
             auto* meta = yyjson_mut_obj_add_obj(doc.get(), root, "meta");
             yyjson_mut_obj_add_real(doc.get(), meta, "duration", job.frames / 25.0);
+            yyjson_mut_obj_add_real(doc.get(), meta, "target_duration", job.target_duration);
+            yyjson_mut_obj_add_real(doc.get(), meta, "max_duration", job.max_duration);
+            yyjson_mut_obj_add_strcpy(doc.get(), meta, "finish_reason", job.finish_reason.c_str());
             yyjson_mut_obj_add_uint(doc.get(), meta, "sample_rate", 48000);
             yyjson_mut_obj_add_uint(doc.get(), meta, "channels", 2);
             yyjson_mut_obj_add_uint(doc.get(), meta, "seed", job.seed);
@@ -227,7 +234,10 @@ void state(httplib::Response& response, const std::string& id, const Job& job) {
     send(response, doc.get());
 }
 
-struct Task { std::string id, route, body; };
+struct Task {
+    std::string id, route, body;
+    bool separate_duration = false;
+};
 
 class Jobs {
 public:
@@ -241,9 +251,26 @@ public:
 
     void submit(const httplib::Request& request, httplib::Response& response) {
         const auto doc = parse(request.body);
-        if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc.get()))) {
+        auto* body = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+        if (!yyjson_is_obj(body)) {
             fail(response, 400, "expected JSON object");
             return;
+        }
+        const auto* target_duration = yyjson_obj_get(body, "target_duration");
+        const auto* max_duration = yyjson_obj_get(body, "max_duration");
+        const bool separate_duration = target_duration || max_duration;
+        if (separate_duration) {
+            if (request.path == "/transcribe" || yyjson_obj_get(body, "duration")) {
+                fail(response, 400, request.path == "/transcribe" ? "transcription does not take duration limits"
+                    : "use duration or the target_duration and max_duration pair");
+                return;
+            }
+            const double target = yyjson_get_num(target_duration), maximum = yyjson_get_num(max_duration);
+            if (!yyjson_is_num(target_duration) || !yyjson_is_num(max_duration) ||
+                    !(target >= .08 && target <= maximum && maximum <= 600)) {
+                fail(response, 400, "supply numeric target_duration and max_duration with 0.08 <= target_duration <= max_duration <= 600");
+                return;
+            }
         }
         std::lock_guard<std::mutex> lock(mutex);
         if (jobs.size() >= 8) {
@@ -258,7 +285,7 @@ public:
         }
         const auto id = random_id();
         auto& job = jobs[id];
-        queue.push_back({id, request.path, request.body});
+        queue.push_back({id, request.path, request.body, separate_duration});
         ready.notify_one();
         state(response, id, job);
     }
@@ -368,11 +395,13 @@ private:
                     throw std::runtime_error("choose raw WAV or pre-encoded audio arrays");
                 const auto source = dir / "source.wav";
                 const auto audio = decode64(str(body, "audio_data"));
-                if (task.route == "/continue" && !yyjson_obj_get(body, "duration")) {
+                if (task.route == "/continue" && (task.separate_duration || !yyjson_obj_get(body, "duration"))) {
                     int frames, channels, rate;
                     acemusic::read_wav_planar_bytes(reinterpret_cast<const uint8_t*>(audio.data()), audio.size(),
                                                    "source WAV", frames, channels, rate);
                     source_seconds = double(frames) / rate;
+                    if (task.separate_duration && yyjson_get_num(yyjson_obj_get(body, "target_duration")) <= source_seconds)
+                        throw std::runtime_error("target_duration must exceed the source audio duration");
                 }
                 std::ofstream in(source, std::ios::binary);
                 in.write(audio.data(), audio.size());
@@ -406,7 +435,13 @@ private:
             args.push_back("--generate-score");
         }
 
-        if (!yyjson_obj_get(body, "duration") && (task.route == "/generate" || task.route == "/continue" || !opening.empty())) {
+        if (task.separate_duration) {
+            for (const auto& [key, flag] : {std::pair{"target_duration", "--seconds"}, {"max_duration", "--max-seconds"}}) {
+                std::ostringstream value;
+                value << std::setprecision(std::numeric_limits<double>::max_digits10) << yyjson_get_num(yyjson_obj_get(body, key));
+                args.insert(args.end(), {flag, value.str()});
+            }
+        } else if (!yyjson_obj_get(body, "duration") && (task.route == "/generate" || task.route == "/continue" || !opening.empty())) {
             const auto* tempo = yyjson_obj_get(body, "bpm");
             const auto* signature = yyjson_obj_get(body, "meter");
             const auto* beat_unit = yyjson_obj_get(body, "meter_denominator");
@@ -466,10 +501,15 @@ private:
             result.wav = encode64(read(out / "output.wav"));
             const auto conditions = parse(read(out / "condition.json"));
             auto* data = yyjson_doc_get_root(conditions.get());
+            result.finish_reason = str(data, "finish_reason");
+            if (result.finish_reason != "eos" && result.finish_reason != "duration_limit" && result.finish_reason != "token_limit")
+                throw std::runtime_error("invalid render finish reason");
             result.seed = yyjson_get_uint(yyjson_obj_get(data, "seed"));
             result.frames = yyjson_get_uint(yyjson_obj_get(data, "music_frames"));
             result.prefix = yyjson_get_uint(yyjson_obj_get(data, "audio_prefix_frames"));
             result.flow_prefix = yyjson_get_uint(yyjson_obj_get(data, "flow_prefix_frames"));
+            result.target_duration = yyjson_get_num(yyjson_obj_get(data, "target_duration"));
+            result.max_duration = yyjson_get_num(yyjson_obj_get(data, "max_duration"));
         }
         return result;
     }

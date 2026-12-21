@@ -6,9 +6,9 @@
 
 int main(int argc, char **argv) try {
     using namespace acemusic;
-    if (argc != 9)
+    if (argc != 9 && argc != 10)
         throw std::runtime_error(
-            "ACE Music https://acemusic.ai\nusage: acemusic-lm lm.gguf request.bin output.bin plan|music|abc count seed batch temperature");
+            "ACE Music https://acemusic.ai\nusage: acemusic-lm lm.gguf request.bin output.bin plan|music|abc count seed batch temperature [music-stop.txt]");
     std::string stage = argv[4];
     bool music = stage == "music";
     if (!music && stage != "plan" && stage != "abc")
@@ -19,6 +19,8 @@ int main(int argc, char **argv) try {
     if (!(temperature >= 0 && temperature <= 10) || limit < 0 || limit > 15000 || batch < 1 ||
         batch > 512)
         throw std::runtime_error("invalid sampling parameters");
+    if (argc == 10 && (!music || !limit))
+        throw std::runtime_error("stop reporting requires music sampling");
     std::ifstream in(argv[2], std::ios::binary);
     int32_t size;
     if (!in.read(reinterpret_cast<char *>(&size), 4) || size < 1 || size > 32768 - limit)
@@ -46,6 +48,12 @@ int main(int argc, char **argv) try {
     out.close();
     if (!out)
         throw std::runtime_error("cannot write LM output");
+    if (argc == 10) {
+        std::ofstream stop(std::filesystem::u8path(argv[9]));
+        stop << (result.ended_on_eos ? "eos" : "limit");
+        stop.close();
+        if (!stop) throw std::runtime_error("cannot write LM stop reason");
+    }
     return 0;
 } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
