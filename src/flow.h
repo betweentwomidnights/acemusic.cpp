@@ -1,6 +1,7 @@
 #pragma once
 #include "flash_graph.h"
 #include <cmath>
+#include <optional>
 
 namespace acemusic {
 using Floats = std::vector<float>;
@@ -58,9 +59,12 @@ class FlashFlow : private FlashGraph {
   public:
     static constexpr int max_frames = 768;
 
-    explicit FlashFlow(const char *path, bool mixed_precision = false)
+    // Without a choice, Metal multiplies in mixed precision and other backends in FP32.
+    explicit FlashFlow(const char *path, std::optional<bool> mixed_precision = {})
         : FlashGraph(path, 4096, true, true), frames(0) {
-        mixed = mixed_precision;
+        const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(model.backend()));
+        const bool metal = reg && std::string(ggml_backend_reg_name(reg)) == "MTL";
+        mixed = mixed_precision.value_or(metal);
     }
 
     void prepare(const Floats &text, const Floats &music) {

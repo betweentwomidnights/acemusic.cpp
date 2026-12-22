@@ -3,6 +3,7 @@
 #include "render.h"
 #include <chrono>
 #include <cstdlib>
+#include <optional>
 #include <string_view>
 
 std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
@@ -16,6 +17,8 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
     const bool mixed = precision && std::string_view(precision) == "mixed";
     if (precision && !mixed && std::string_view(precision) != "f32")
         throw std::runtime_error("ACEMUSIC_DIT_PRECISION must be f32 or mixed");
+    // Unset leaves the choice to the backend, which is known once the model loads.
+    const auto requested = precision ? std::optional<bool>(mixed) : std::nullopt;
     // CUDA reads this when the model loads. TF32 rounding compounds across flow steps, so only
     // mixed precision asks for it. Respect a value that was set before the first render.
     static const bool tf32_override = std::getenv("GGML_CUDA_TF32") != nullptr;
@@ -26,7 +29,7 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
         setenv("GGML_CUDA_TF32", mixed ? "1" : "0", 1);
 #endif
     }
-    FlashFlow flow(model.c_str(), mixed);
+    FlashFlow flow(model.c_str(), requested);
     auto start = std::chrono::steady_clock::now();
     int windows = 0;
     Floats result(total * 128);
