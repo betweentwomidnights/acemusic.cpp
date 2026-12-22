@@ -1,4 +1,5 @@
 #include "stage_process.h"
+#include "audio_limits.h"
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -75,17 +76,22 @@ int encode(const std::vector<std::string>& args) {
                         options.at("--gain-db") + "dB";
 
     acemusic::run_process({options.at("--ffmpeg"), "-nostdin", "-v", "error", "-i", audio, "-map", "0:a:0",
-         "-ac", "2", "-af", filter, "-t", "40.04", "-f", "f32le", pcm.u8string()});
+         "-ac", "2", "-af", filter, "-t",
+         std::to_string(acemusic::max_source_seconds + .04), "-f", "f32le", pcm.u8string()});
     constexpr size_t pcm_frame_bytes = 1920 * 2 * sizeof(float);
     const auto frames = fs::file_size(pcm) / pcm_frame_bytes;
-    if (frames < 1 || frames > 1000) throw std::runtime_error("prefix must be between 40 ms and 40 seconds");
+    if (frames < 1 || frames > acemusic::max_source_seconds * 25)
+        throw std::runtime_error("prefix must be between 40 ms and " +
+                                 std::to_string(acemusic::max_source_seconds) + " seconds");
     fs::resize_file(pcm, frames * pcm_frame_bytes);
 
+    // Without --full the encoder works in overlapping windows, which holds its memory near
+    // 1 GB at any length. A single pass takes about 6 GB for 48 seconds.
     // TF32 rounds the YuE2 VAE inputs away from the CPU reference.
     set_env("GGML_CUDA_TF32", "0");
     acemusic::run_process({options.at("--vae-encoder"), "--model", options.at("--vae"), "--pcm-f32",
          pcm.u8string(), "--channels", "2", "--device", options.at("--vae-device"),
-         "--threads", std::to_string(threads), "--full", "--out", means.u8string()});
+         "--threads", std::to_string(threads), "--out", means.u8string()});
     if (fs::file_size(means) != frames * 64 * sizeof(float))
         throw std::runtime_error("unexpected VAE frame count");
 

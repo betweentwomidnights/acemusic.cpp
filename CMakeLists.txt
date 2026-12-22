@@ -69,7 +69,7 @@ if(BUILD_TESTING)
     add_test(NAME server-props COMMAND acemusic-server --props)
     set_tests_properties(server-props PROPERTIES
         ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS="
-        PASS_REGULAR_EXPRESSION [["service":"acemusic".*"natural_max_seconds":120,.*"devices":]])
+        PASS_REGULAR_EXPRESSION [["service":"acemusic".*"natural_max_seconds":120,"audio_source_max_seconds":240,.*"devices":]])
     add_test(NAME server-props-natural-length COMMAND acemusic-server --props)
     set_tests_properties(server-props-natural-length PROPERTIES
         ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS=180"
