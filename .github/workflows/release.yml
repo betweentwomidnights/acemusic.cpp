@@ -108,6 +108,8 @@ jobs:
     needs: windows-cuda
     env:
       ACEMUSIC_CUDA_VERSION: 12.8.1
+      VULKAN_VERSION: 1.4.350.0
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     runs-on: windows-2022
     permissions:
       actions: read
@@ -136,16 +138,44 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$($dll.Name) has no attestation from this repository's release workflow" }
           }
 
-      - name: Build CLI tools with the prebuilt CUDA backend
+      # LunarG's full SDK: a trimmed install leaves out SPIRV-Headers' CMake
+      # config, which ggml's Vulkan backend asks for.
+      - name: Cache Vulkan SDK
+        id: cache-vulkan
+        uses: actions/cache@v4
+        with:
+          path: C:\VulkanSDK\${{ env.VULKAN_VERSION }}
+          key: vulkan-sdk-${{ env.VULKAN_VERSION }}-windows-2022
+
+      - name: Install Vulkan SDK
+        if: steps.cache-vulkan.outputs.cache-hit != 'true'
         shell: pwsh
-        run: ./ci/package-windows.ps1 -PrebuiltCuda ggml-cuda-bundle
-      - name: Archive Windows package
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "could not download the Vulkan SDK $env:VULKAN_VERSION" }
+          # A GUI-subsystem installer: without -Wait the step would move on
+          # while it's still unpacking.
+          $run = Start-Process -FilePath $installer -Wait -PassThru `
+            -ArgumentList "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          if ($run.ExitCode -ne 0) { throw "the Vulkan SDK installer exited with $($run.ExitCode)" }
+
+      - name: Point at the Vulkan SDK
         shell: pwsh
-        run: Compress-Archive -Path build-preview/package/* -DestinationPath acemusic-windows-x64.zip
+        run: |
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          $spirv = Join-Path $sdk "Lib\cmake\SPIRV-Headers\SPIRV-HeadersConfig.cmake"
+          if (-not (Test-Path $spirv)) { throw "the Vulkan SDK at $sdk has no SPIRV-Headers CMake config" }
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build, test and package with the prebuilt CUDA backend
+        shell: pwsh
+        run: ./ci/package-windows.ps1 -PrebuiltCuda ggml-cuda-bundle -Tag "$env:TAG"
       - uses: actions/upload-artifact@v4
         with:
           name: acemusic-windows-x64
-          path: acemusic-windows-x64.zip
+          path: dist-windows/*
           if-no-files-found: error
 
   posix:

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(acemusic_cpp VERSION 0.1.7 LANGUAGES C CXX)
+project(acemusic_cpp VERSION 0.1.8 LANGUAGES C CXX)
 include(CTest)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)

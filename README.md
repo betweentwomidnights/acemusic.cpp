@@ -156,7 +156,9 @@ The last command checks a window boundary against a single PyTorch decode. The d
 
 ## CI and packaging
 
-The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA, Linux x64 and ARM64 with CPU and Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA and Vulkan, Linux x64 and ARM64 with CPU and Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+
+For gary4local on Windows, each release has `acemusic-vVERSION-windows-x64-core.zip`, `-cuda.zip`, `-vulkan.zip`, and `SHA256SUMS-windows-x64`. Extract the core and one backend into the same directory. The CUDA package needs the CUDA 12.8 runtime DLLs on `PATH`, which gary4local installs once for all its services. `acemusic-windows-x64.zip` is the standalone CUDA package with that runtime included.
 
 For gary4local on Linux, each architecture has `acemusic-vVERSION-PLATFORM-core.zip`, `acemusic-vVERSION-PLATFORM-vulkan.zip`, and `SHA256SUMS-PLATFORM`. Extract the two archives into the same directory and start `bin/acemusic-server`. The Vulkan plugin uses the system Vulkan loader and driver. The standalone CPU and Linux x64 Vulkan tarballs are also available.
 
