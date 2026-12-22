@@ -69,12 +69,19 @@ class FlashLM : private FlashGraph {
                           partition_api->free};
     }
 
+    // Vulkan records its commands from the graph on every token, so a reused graph can change
+    // width. ACEMUSIC_LM_GRAPH_REUSE=0 or 1 overrides the default for Vulkan and other backends.
+    // Metal should work the same way but has not been tested, so it needs the 1.
     bool can_reuse_decode() const {
         const auto *option = std::getenv("ACEMUSIC_LM_GRAPH_REUSE");
-        if (dit || !option || std::strcmp(option, "1") != 0)
-            return false;
+        const bool on = option && std::strcmp(option, "1") == 0;
         auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(model.backend()));
-        if (!reg || std::strcmp(ggml_backend_reg_name(reg), "CUDA") != 0)
+        if (dit || !reg || (option && !on))
+            return false;
+        const std::string backend = ggml_backend_reg_name(reg);
+        if (backend != "CUDA")
+            return on || backend == "Vulkan";
+        if (!on)
             return false;
         // CUDA capture assumes a fixed graph shape. Require a backend that
         // reports its capabilities and was built without that feature.
@@ -132,10 +139,8 @@ class FlashLM : private FlashGraph {
             std::string prefix = dit ? (lyrics ? "lyrics_encoder." : "prompt_encoder.") : "lm.";
             auto embed = weight(prefix + "embed_tokens");
             auto h = ggml_get_rows(c, embed, input);
-            auto step = dit ? nullptr : ggml_softplus(c, model.get("loop.dt_bias"));
-            auto decay =
-                dit ? nullptr
-                    : ggml_exp(c, ggml_neg(c, ggml_mul(c, step, ggml_exp(c, model.get("loop.log_a")))));
+            auto step = dit ? nullptr : constant("loop.dt_bias");
+            auto decay = dit ? nullptr : constant("loop.log_a");
             T write = nullptr;
             for (int i = 0; i < (dit ? 24 : 32); i++) {
                 if (!dit && i == 8)

@@ -1,6 +1,7 @@
 #pragma once
 #include "flash_graph.h"
 #include <cmath>
+#include <optional>
 
 namespace acemusic {
 using Floats = std::vector<float>;
@@ -58,7 +59,13 @@ class FlashFlow : private FlashGraph {
   public:
     static constexpr int max_frames = 768;
 
-    explicit FlashFlow(const char *path) : FlashGraph(path, 4096, true, true), frames(0) {}
+    // Without a choice, GPUs multiply in mixed precision and the CPU in FP32.
+    explicit FlashFlow(const char *path, std::optional<bool> mixed_precision = {})
+        : FlashGraph(path, 4096, true, true), frames(0) {
+        const auto device = ggml_backend_get_device(model.backend());
+        const bool cpu = !device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU;
+        mixed = mixed_precision.value_or(!cpu);
+    }
 
     void prepare(const Floats &text, const Floats &music) {
         frames = int(music.size() / 2048);
