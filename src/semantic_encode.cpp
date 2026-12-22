@@ -1,11 +1,13 @@
 // MERT2 graph adapted from yue2.cpp (MIT, betweentwomidnights).
 #include "gguf_model.h"
 #include "ggml-alloc.h"
+#include "audio_limits.h"
 #include "mert2_frontend.h"
 #include "wav.h"
 #include "resample.h"
 
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <numeric>
 #include <deque>
@@ -395,14 +397,56 @@ std::vector<int32_t> tokenize(GgufModel& model, const acemusic::mert2::LogMelFea
     ggml_backend_tensor_get(output, result.data(), 0, ggml_nbytes(output));
     return result;
 }
+
+std::vector<int32_t> tokenize_on(const char* path, const char* device, const acemusic::mert2::LogMelFeatures& mel) {
+    auto model = detail::load_gguf_raw(path, device);
+    if (model.string("acemusic.stage") != "semantic-tokenizer")
+        throw std::runtime_error("expected Flash semantic tokenizer GGUF");
+    return tokenize(model, mel);
+}
+
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    if (_putenv_s(name, value) != 0)
+#else
+    if (setenv(name, value, 1) != 0)
+#endif
+        throw std::runtime_error(std::string("cannot set ") + name);
+}
+
+// Follows ACEMUSIC_DEVICE unless ACEMUSIC_TOKENIZER_DEVICE names a device. A GPU takes a
+// few seconds where the CPU takes up to a minute.
+std::vector<int32_t> tokenize_on_device(const char* path, const acemusic::mert2::LogMelFeatures& mel) {
+    // The reference encoder computes its target IDs in full float32. The faster GPU
+    // matrix paths do not, and on Vulkan they change most of the IDs. This process only
+    // runs the tokenizer, so nothing else slows down.
+    set_env("GGML_CUDA_TF32", "0");
+    set_env("GGML_VK_DISABLE_F16", "1");
+    set_env("GGML_VK_DISABLE_COOPMAT", "1");
+    set_env("GGML_VK_DISABLE_COOPMAT2", "1");
+    const char* device = std::getenv("ACEMUSIC_TOKENIZER_DEVICE");
+    if (device && !*device) device = nullptr;
+#ifdef __APPLE__
+    // Metal has not been checked against the CPU's IDs.
+    if (!device) device = "cpu";
+#endif
+    try {
+        return tokenize_on(path, device, mel);
+    } catch (const std::exception& error) {
+        if (device && std::string(device) == "cpu") throw;
+        fprintf(stderr, "[tokenizer] %s; using the CPU\n", error.what());
+    }
+    return tokenize_on(path, "cpu", mel);
+}
 }
 
 int main(int argc, char** argv) try {
     if (argc != 4) throw std::runtime_error("usage: acemusic-encode-tokens tokenizer.gguf source.wav tokens.i32");
     int frames, channels, rate;
     const auto pcm = acemusic::read_wav_planar(argv[2], frames, channels, rate);
-    if (channels > 2 || frames / double(rate) > 40.04)
-        throw std::runtime_error("expected a mono/stereo prefix of up to 40 seconds");
+    if (channels > 2 || frames / double(rate) > acemusic::max_source_seconds + .04)
+        throw std::runtime_error("expected a mono/stereo prefix of up to " +
+                                 std::to_string(acemusic::max_source_seconds) + " seconds");
     std::vector<float> mono(frames);
     for (int i = 0; i < frames; ++i)
         mono[i] = channels == 1 ? pcm[i] : 0.5f * (pcm[i] + pcm[frames + i]);
@@ -412,11 +456,7 @@ int main(int argc, char** argv) try {
     if (at24.size() < 1025) throw std::runtime_error("semantic prefix is too short");
     fit_level(at24);
     const auto mel = acemusic::mert2::log_mel_spectrogram(at24);
-    // The reference encoder computes its target IDs in full float32 on the CPU.
-    auto model = detail::load_gguf_raw(argv[1], "cpu");
-    if (model.string("acemusic.stage") != "semantic-tokenizer")
-        throw std::runtime_error("expected Flash semantic tokenizer GGUF");
-    const auto ids = tokenize(model, mel);
+    const auto ids = tokenize_on_device(argv[1], mel);
     if (ids.size() != at24.size() / 960) throw std::runtime_error("unexpected semantic frame count");
     std::ofstream out(argv[3], std::ios::binary);
     if (!out.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(int32_t)))

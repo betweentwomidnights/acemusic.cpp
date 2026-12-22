@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(acemusic_cpp VERSION 0.1.9 LANGUAGES C CXX)
+project(acemusic_cpp VERSION 0.1.10 LANGUAGES C CXX)
 include(CTest)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
@@ -69,7 +69,7 @@ if(BUILD_TESTING)
     add_test(NAME server-props COMMAND acemusic-server --props)
     set_tests_properties(server-props PROPERTIES
         ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS="
-        PASS_REGULAR_EXPRESSION [["service":"acemusic".*"natural_max_seconds":120,.*"devices":]])
+        PASS_REGULAR_EXPRESSION [["service":"acemusic".*"natural_max_seconds":120,"audio_source_max_seconds":240,.*"devices":]])
     add_test(NAME server-props-natural-length COMMAND acemusic-server --props)
     set_tests_properties(server-props-natural-length PROPERTIES
         ENVIRONMENT "ACEMUSIC_NATURAL_MAX_SECONDS=180"

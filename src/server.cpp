@@ -1,4 +1,5 @@
 #include "stage_process.h"
+#include "audio_limits.h"
 #include "job_progress.h"
 #include "score_midi.h"
 #include "score_transform.h"
@@ -162,6 +163,7 @@ std::string service_props() {
         }
     }
     yyjson_mut_obj_add_int(doc.get(), root, "natural_max_seconds", natural_seconds);
+    yyjson_mut_obj_add_int(doc.get(), root, "audio_source_max_seconds", acemusic::max_source_seconds);
     auto* devices = yyjson_mut_obj_add_arr(doc.get(), root, "devices");
     static std::once_flag backends;
     std::call_once(backends, ggml_backend_load_all);
