@@ -117,6 +117,10 @@ direct dispatch. Backends without the CUDA partition interface use regular
 decode. Set `GGML_CUDA_DISABLE_GRAPHS=1` to force direct dispatch with the same
 library, or `GGML_CUDA_PARTITION_STATS=1` to log per-plan capture and replay counts.
 
+On Vulkan the decode graph is built once per 128 tokens and reused, with the same
+tokens as a graph built for each one. `ACEMUSIC_LM_GRAPH_REUSE=0` turns this off,
+and `1` turns it on for Metal, where it is untested.
+
 ## Flow and decode
 
 Rerender a saved run without rerunning the LM or text encoders using the following commands. The final arguments to the flow binary are seed, step count and solver.
@@ -138,6 +142,11 @@ stream goes through one decoder pass.
 Set `ACEMUSIC_DIT_OPENING_FRAMES=256` on the CLI or native server to use a
 256-frame opening for renders without an encoded audio opening. `768`
 explicitly selects the default.
+
+`ACEMUSIC_DIT_PRECISION=mixed` multiplies FP16 operands (TF32 on CUDA) and still
+sums in FP32. On an RTX 5070 Laptop GPU the DiT runs about three times as fast on
+Vulkan and 1.7 times as fast on CUDA. The latents change by about 60 dB below the
+signal, so `f32` remains the default.
 
 On single-configuration Linux builds use `build/bin/acemusic-flow` and `build/bin/acemusic-decode`. Decoder input is headerless little-endian float32, time-major with 128 values per frame at 25 Hz. Each frame produces 1920 stereo samples at 48 kHz. The decoder runs in windows with 18 frames of overlap, exactly its receptive field. A window is 48 to 128 frames long, the longest whose workspace fits in a quarter of the device's free memory. `ACEMUSIC_DECODE_WINDOW` sets a length, a multiple of 16. On the CPU a windowed decode is bit-identical to a single pass. GPU backends convolve in FP16 and round differently at other window lengths, around 50 dB below the signal. Convolutions run through GGML's direct operator, without an im2col matrix. Each transposed convolution runs as one convolution with an output channel per phase, without inserted zeros. The final 7×7 kernel runs in groups of two rows. The centered inverse STFT runs on a CPU thread while the device computes the next window. Output is signed 16-bit PCM. If either channel exceeds full scale, one shared gain reduces the stereo peak to 0.98 before quantization.
 

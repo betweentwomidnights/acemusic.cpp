@@ -58,7 +58,10 @@ class FlashFlow : private FlashGraph {
   public:
     static constexpr int max_frames = 768;
 
-    explicit FlashFlow(const char *path) : FlashGraph(path, 4096, true, true), frames(0) {}
+    explicit FlashFlow(const char *path, bool mixed_precision = false)
+        : FlashGraph(path, 4096, true, true), frames(0) {
+        mixed = mixed_precision;
+    }
 
     void prepare(const Floats &text, const Floats &music) {
         frames = int(music.size() / 2048);

@@ -3,6 +3,7 @@
 #include "gguf_model.h"
 #include <algorithm>
 #include <array>
+#include <map>
 #include <numeric>
 
 namespace acemusic {
@@ -20,7 +21,7 @@ class FlashGraph {
         T history, state;
     };
     std::array<Visit, 32> visits;
-    bool dit, flow;
+    bool dit, flow, mixed = false;
     int capacity = 0, past = 0, n = 0;
     ggml_context *c = nullptr;
     ggml_cgraph *graph = nullptr;
@@ -34,7 +35,61 @@ class FlashGraph {
           dit(encoders), flow(denoise) {
         if (model.string("acemusic.stage") != (dit ? "dit" : "lm-int8"))
             throw std::runtime_error("expected matching Flash stage and context of 1..32768");
+        fold_constants();
         reset_context(context);
+    }
+
+    // Weights that every graph would transform the same way. The device computes them once
+    // with the operations the graphs used, so the values are the same. The norm scales stay in
+    // the graphs: without that node CUDA fuses the norm, which rounds differently.
+    std::map<std::string, T> constants;
+    Context constant_context{nullptr, ggml_free};
+    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> constant_storage{
+        nullptr, ggml_backend_buffer_free};
+
+    void fold_constants() {
+        const auto ends = [](const std::string &name, const std::string &end) {
+            return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0;
+        };
+        const auto names = model.tensor_names();
+        const size_t count = names.size() + 2, nodes = 8 * count;
+        constant_context.reset(ggml_init({count * ggml_tensor_overhead(), nullptr, true}));
+        Context scratch(ggml_init({nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false),
+                                   nullptr, true}), ggml_free);
+        if (!constant_context || !scratch)
+            throw std::runtime_error("constant context failed");
+        auto g = scratch.get();
+        auto work = ggml_new_graph_custom(g, nodes, false);
+        const auto fold = [&](const std::string &name, T value) {
+            auto kept = ggml_dup_tensor(constant_context.get(), value);
+            constants[name] = kept;
+            ggml_build_forward_expand(work, ggml_cpy(g, value, kept));
+        };
+        for (const auto &name : names) {
+            auto tensor = model.get(name);
+            if (ends(name, "linear_attn.conv1d.weight"))
+                fold(name, ggml_cast(g, ggml_reshape_2d(g, tensor, 4, 6144), GGML_TYPE_F32));
+            else if (ends(name, "linear_attn.A_log"))
+                fold(name, ggml_exp(g, tensor));
+        }
+        if (model.has("loop.dt_bias")) {
+            auto step = ggml_softplus(g, model.get("loop.dt_bias"));
+            fold("loop.dt_bias", step);
+            fold("loop.log_a", ggml_exp(g, ggml_neg(g, ggml_mul(g, step, ggml_exp(g, model.get("loop.log_a"))))));
+        }
+        constant_storage.reset(ggml_backend_alloc_ctx_tensors(constant_context.get(), model.backend()));
+        std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> temporary(
+            ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend())), ggml_gallocr_free);
+        if (!constant_storage || !ggml_gallocr_alloc_graph(temporary.get(), work) ||
+            ggml_backend_graph_compute(model.backend(), work) != GGML_STATUS_SUCCESS)
+            throw std::runtime_error("constant folding failed");
+    }
+
+    T constant(const std::string &name) const {
+        const auto found = constants.find(name);
+        if (found == constants.end())
+            throw std::runtime_error("missing constant: " + name);
+        return found->second;
     }
 
     void reset_context(int context) {
@@ -69,6 +124,12 @@ class FlashGraph {
     T product(T weights, T x) {
         if (!flow)
             return ggml_mul_mat(c, weights, x);
+        if (mixed) {
+            // Half-precision operands with F32 sums, which GPUs multiply on faster hardware.
+            auto y = ggml_mul_mat(c, weights, x);
+            ggml_prec_set_acc(y, GGML_PREC_F32);
+            return y;
+        }
         // Preserve small changes across solver evaluations. Expand one matrix
         // at a time, keeping the checkpoint resident in its storage precision.
         if (weights->type != GGML_TYPE_F32)
@@ -93,15 +154,14 @@ class FlashGraph {
         if (!flow)
             save(ggml_cont(c, ggml_view_2d(c, sequence, 3, 6144, sequence->nb[1], n * sizeof(float))),
                  slot.history);
-        auto kernel = ggml_cast(c, ggml_reshape_2d(c, weight(p + "conv1d"), 4, 6144), GGML_TYPE_F32);
-        auto mixed = ggml_silu(c, ggml_ssm_conv(c, sequence, kernel));
+        auto mixed = ggml_silu(c, ggml_ssm_conv(c, sequence, constant(p + "conv1d.weight")));
         auto heads = [&](int i) {
             return ggml_view_3d(c, mixed, 128, 16, n, 128 * 4, 6144 * 4, i * 2048 * 4);
         };
         if (query)
             *query = ggml_cont(c, heads(0));
         auto a = ggml_add(c, linear(x, p + "in_proj_a"), model.get(p + "dt_bias"));
-        auto decay = ggml_neg(c, ggml_mul(c, ggml_softplus(c, a), ggml_exp(c, model.get(p + "A_log"))));
+        auto decay = ggml_neg(c, ggml_mul(c, ggml_softplus(c, a), constant(p + "A_log")));
         auto beta = ggml_sigmoid(c, linear(x, p + "in_proj_b"));
         auto packed = ggml_gated_delta_net(c, unit(heads(0)), unit(heads(1)), heads(2),
                                            ggml_reshape_3d(c, decay, 1, 16, n),
@@ -119,7 +179,7 @@ class FlashGraph {
         T keys, values, key_matrix, value_view, scores, scaled, probabilities, value_matrix, attended;
 
         // These tensors are allocated for the bucket's maximum width. Keep the
-        // actual prefix shape and packed strides for each ordinary CUDA dispatch.
+        // actual prefix shape and packed strides for each ordinary dispatch.
         // Partitioned replay keeps the operations using these widths on direct dispatch.
         void set(int length) {
             keys->ne[2] = values->ne[2] = length;

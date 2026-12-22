@@ -2,6 +2,8 @@
 #include "flow_solver.h"
 #include "render.h"
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 
 std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
                                        const Floats& music, uint64_t seed, int steps,
@@ -10,15 +12,21 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
                                        const StageProgress& evaluation_progress) {
     if (steps < 1 || steps > 1000) throw std::runtime_error("invalid flow step count");
     const int total = static_cast<int>(music.size() / 2048);
-    // Respect an explicit user override. TF32 rounding compounds across flow steps.
-    if (!std::getenv("GGML_CUDA_TF32")) {
+    const auto *precision = std::getenv("ACEMUSIC_DIT_PRECISION");
+    const bool mixed = precision && std::string_view(precision) == "mixed";
+    if (precision && !mixed && std::string_view(precision) != "f32")
+        throw std::runtime_error("ACEMUSIC_DIT_PRECISION must be f32 or mixed");
+    // CUDA reads this when the model loads. TF32 rounding compounds across flow steps, so only
+    // mixed precision asks for it. Respect a value that was set before the first render.
+    static const bool tf32_override = std::getenv("GGML_CUDA_TF32") != nullptr;
+    if (!tf32_override) {
 #ifdef _WIN32
-        _putenv_s("GGML_CUDA_TF32", "0");
+        _putenv_s("GGML_CUDA_TF32", mixed ? "1" : "0");
 #else
-        setenv("GGML_CUDA_TF32", "0", 0);
+        setenv("GGML_CUDA_TF32", mixed ? "1" : "0", 1);
 #endif
     }
-    FlashFlow flow(model.c_str());
+    FlashFlow flow(model.c_str(), mixed);
     auto start = std::chrono::steady_clock::now();
     int windows = 0;
     Floats result(total * 128);
