@@ -1,13 +1,17 @@
 #include "stage_process.h"
 #include "audio_limits.h"
+#include "resample.h"
+#include "wav.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <cmath>
 
 namespace fs = std::filesystem;
@@ -23,14 +27,37 @@ void set_env(const char* name, const char* value) {
         throw std::runtime_error(std::string("cannot set ") + name);
 }
 
+// Writes the clip as interleaved 48 kHz stereo floats, cut to whole 40 ms frames.
+size_t write_pcm(const std::string& wav, float gain_db, const fs::path& path) {
+    int count, channels, rate;
+    const auto planar = acemusic::read_wav_planar(wav, count, channels, rate, false);
+    if (channels > 2 || count / double(rate) > acemusic::max_source_seconds + .04)
+        throw std::runtime_error("expected a mono/stereo prefix of up to " +
+                                 std::to_string(acemusic::max_source_seconds) + " seconds");
+    std::vector<std::vector<float>> planes;
+    for (int channel = 0; channel < channels; ++channel) {
+        const auto* plane = planar.data() + static_cast<size_t>(channel) * count;
+        planes.push_back(acemusic::resample_audio({plane, plane + count}, rate, 48000, 32));
+    }
+    const size_t frames = std::min(planes[0].size() / 1920, size_t(acemusic::max_source_seconds) * 25);
+    if (frames < 1) throw std::runtime_error("prefix must be at least 40 ms");
+    const float gain = std::pow(10.f, gain_db / 20);
+    std::vector<float> pcm(frames * 1920 * 2);
+    for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = planes[i % 2 % channels][i / 2] * gain;
+    std::ofstream out(path, std::ios::binary);
+    if (!out.write(reinterpret_cast<const char*>(pcm.data()), pcm.size() * sizeof(float)))
+        throw std::runtime_error("cannot write the source PCM");
+    return frames;
+}
+
 int encode(const std::vector<std::string>& args) {
     const char* usage =
         "usage: acemusic-encode-latents WAV --out DIR --vae-encoder EXE --vae MODEL\n"
-        "       --translator MODEL [--bin DIR] [--ffmpeg EXE] [--gain-db DB]\n"
+        "       --translator MODEL [--bin DIR] [--gain-db DB]\n"
         "       [--vae-device DEVICE] [--vae-threads N]\n";
     const std::set<std::string> flags{
         "--out", "--vae-encoder", "--vae", "--translator", "--bin",
-        "--ffmpeg", "--gain-db", "--vae-device", "--vae-threads"
+        "--gain-db", "--vae-device", "--vae-threads"
     };
     std::map<std::string, std::string> options;
     std::string audio;
@@ -53,7 +80,6 @@ int encode(const std::vector<std::string>& args) {
     for (const auto* flag : {"--out", "--vae-encoder", "--vae", "--translator"})
         if (options[flag].empty()) throw std::runtime_error(std::string("required option: ") + flag);
 
-    options.try_emplace("--ffmpeg", "ffmpeg");
     options.try_emplace("--gain-db", "-3");
     options.try_emplace("--vae-device", "cpu");
     options.try_emplace("--vae-threads", "4");
@@ -72,18 +98,7 @@ int encode(const std::vector<std::string>& args) {
     const auto pcm = out / "source.f32";
     const auto means = out / "yue2-means.f32";
     const auto output = out / "audio-prefix.f32";
-    const auto filter = "aresample=48000:resampler=soxr:precision=20,volume=" +
-                        options.at("--gain-db") + "dB";
-
-    acemusic::run_process({options.at("--ffmpeg"), "-nostdin", "-v", "error", "-i", audio, "-map", "0:a:0",
-         "-ac", "2", "-af", filter, "-t",
-         std::to_string(acemusic::max_source_seconds + .04), "-f", "f32le", pcm.u8string()});
-    constexpr size_t pcm_frame_bytes = 1920 * 2 * sizeof(float);
-    const auto frames = fs::file_size(pcm) / pcm_frame_bytes;
-    if (frames < 1 || frames > acemusic::max_source_seconds * 25)
-        throw std::runtime_error("prefix must be between 40 ms and " +
-                                 std::to_string(acemusic::max_source_seconds) + " seconds");
-    fs::resize_file(pcm, frames * pcm_frame_bytes);
+    const auto frames = write_pcm(audio, gain, pcm);
 
     // Without --full the encoder works in overlapping windows, which holds its memory near
     // 1 GB at any length. A single pass takes about 6 GB for 48 seconds.

@@ -77,17 +77,19 @@ Use `--cover` for a new performance of the transcribed score. With `--arrange-fr
 
 ## Continue from source audio
 
-The official Flash weights do not include waveform encoders. This path uses native ports of the optional HoppouAI [music tokenizer](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Audio-Tokenizer) and [latent translator](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Latent-Encoder), plus the native YuE2 VAE encoder and FFmpeg with libsoxr. Acquire the encoder checkpoints and the YuE2 VAE GGUF separately under their respective terms.
+The official Flash weights do not include waveform encoders. This path uses native ports of the optional HoppouAI [music tokenizer](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Audio-Tokenizer) and [latent translator](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-Latent-Encoder), plus the native YuE2 VAE encoder. The [GGUF bundle](https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF#audio-continuation) has both encoders ready to use, but `models.sh` leaves them out. Review their terms, and get the YuE2 VAE GGUF separately under its own.
 
 ```sh
-bin/acemusic-convert-translator --semantic-tokenizer flash-audiotok-v1.safetensors flash-tokenizer.gguf
-bin/acemusic-convert-translator flash-latent-translator-v1.safetensors flash-translator.gguf
+curl -LO https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF/resolve/main/flash-tokenizer.gguf
+curl -LO https://huggingface.co/thepatch/ACE-Music-V1-Flash-GGUF/resolve/main/flash-translator.gguf
 
 bin/acemusic-generate "Continue this groove with a stronger breakbeat" \
   --audio-from opening.wav --semantic-model flash-tokenizer.gguf \
   --vae-encoder /path/to/yue2-vae-encode --vae /path/to/yue2-vae.gguf \
   --translator flash-translator.gguf --seconds 32 --out runs/continuation
 ```
+
+To convert the original checkpoints yourself, run `bin/acemusic-convert-translator --semantic-tokenizer flash-audiotok-v1.safetensors flash-tokenizer.gguf` and `bin/acemusic-convert-translator flash-latent-translator-v1.safetensors flash-translator.gguf`.
 
 Supply a mono or stereo WAV of up to 240 seconds and specify the requested **total** duration. The sampler continues from the full set of encoded source tokens. Following sa3.cpp, the DiT starts regenerating 200 ms before the end of the encoded clip, with a shorter overlap for very short clips. The decoder restores the source up to that handoff with a 30 ms equal-power crossfade. Restoration happens before the decoder chooses its single output gain, so the opening and the continuation share that gain and the seam has no level step from it. The restored source is first scaled to the RMS of the decoded opening, which matches the level the model continued from. This follows sa3.cpp's continuation splice. Pass `--no-gain-match` to restore the source at its own level, or `--crossfade-ms` to change the crossfade. The decoded mix before restoration is saved as `reconstructed.wav` with its own output gain. Use `--keep-reconstructed-opening` to audition the decoded opening.
 
