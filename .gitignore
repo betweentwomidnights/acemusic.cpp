@@ -1,5 +1,6 @@
 build*/
 dist-linux/
+dist-windows/
 models/
 refs/
 __pycache__/

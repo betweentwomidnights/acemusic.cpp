@@ -1,10 +1,10 @@
 // Adapted from yue2.cpp (MIT, betweentwomidnights).
 #include "abc_score.h"
 
-
-
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -19,6 +19,24 @@ std::uint32_t positive(const std::string & text) {
     const auto value = std::stoul(text);
     if (value == 0) throw std::invalid_argument("ABC field must be positive");
     return static_cast<std::uint32_t>(value);
+}
+
+// "1/4=120.5" as quarter notes per minute. Flash writes fractional tempos.
+double quarter_tempo(const std::string & field) {
+    const auto equals = field.rfind('=');
+    const auto slash = field.find('/');
+    const auto value = trim(equals == std::string::npos ? field : field.substr(equals + 1));
+    char * end = nullptr;
+    double bpm = std::strtod(value.c_str(), &end);
+    if (value.empty() || *end != '\0') throw std::invalid_argument("invalid ABC tempo");
+    if (equals != std::string::npos && slash < equals) {
+        bpm *= 4.0 * positive(trim(field.substr(0, slash))) /
+            positive(trim(field.substr(slash + 1, equals - slash - 1)));
+    }
+    if (!std::isfinite(bpm) || bpm < 4.0 || bpm > 1000.0) {
+        throw std::invalid_argument("ABC tempo is out of range");
+    }
+    return bpm;
 }
 
 std::uint64_t duration_ticks(const std::string & line, std::size_t & offset, std::uint32_t unit) {
@@ -53,7 +71,7 @@ int written_pitch(char symbol, int octave) {
 }
 
 // Accidentals last to the barline and apply to their letter in every octave, as
-// upstream's ABC tools and score_midi.cpp read the dialect.
+// upstream's ABC tools read the dialect.
 int pitch_of(char symbol, int octave, const std::string & accidental, const std::string & key,
              std::map<char, int> & bar_accidentals) {
     static const std::string letters = "CDEFGAB";
@@ -163,8 +181,12 @@ Parsed parse(const std::string & abc) {
             result.unit_denominator = positive(line.substr(4));
         } else if (line.rfind("K:", 0) == 0) {
             key = trim(line.substr(2));
+        } else if (line.rfind("Q:", 0) == 0) {
+            result.quarter_bpm = quarter_tempo(line.substr(2));
         }
     }
+    result.meters.push_back({0, numerator, denominator});
+    result.keys.push_back({0, key});
 
     struct State {
         std::uint64_t tick = 0;
@@ -181,12 +203,22 @@ Parsed parse(const std::string & abc) {
         return ticks / s.denominator;
     };
 
+    const auto note_key = [&](int lane, const State & s) {
+        if (lane == 0 && s.key != result.keys.back().text) result.keys.push_back({s.tick, s.key});
+    };
     int active = -1;
     for (std::size_t li = 0; li < lines.size(); ++li) {
         const auto line = trim(lines[li]);
+        // A label opens the block whose Vocal lines follow it, so both lanes
+        // have reached the same tick here.
+        if (!line.empty() && line.front() == '%') {
+            const auto label = trim(line.substr(1));
+            if (!label.empty()) result.sections.push_back({state[0].tick, label});
+            continue;
+        }
         if (line == "V: Vocal") { active = 0; continue; }
         if (line == "V: Ins") { active = 1; continue; }
-        if (active < 0 || line.empty() || line.front() == '%') continue;
+        if (active < 0 || line.empty()) continue;
         if (line.rfind("V:", 0) == 0) {
             throw std::invalid_argument("only the V: Vocal and V: Ins lanes are supported, not \"" +
                                         line + "\"");
@@ -197,9 +229,10 @@ Parsed parse(const std::string & abc) {
             if (slash == std::string::npos) throw std::invalid_argument("invalid ABC M field");
             s.numerator = positive(line.substr(2, slash - 2));
             s.denominator = positive(line.substr(slash + 1));
+            if (active == 0) result.meters.push_back({s.tick, s.numerator, s.denominator});
             continue;
         }
-        if (line.rfind("K:", 0) == 0) { s.key = trim(line.substr(2)); continue; }
+        if (line.rfind("K:", 0) == 0) { s.key = trim(line.substr(2)); note_key(active, s); continue; }
         if (line.size() >= 2 && std::isalpha(static_cast<unsigned char>(line[0])) && line[1] == ':') continue;
         for (const char * mark : {"|]", "||", "[|", "|:", ":|", "::"}) {
             if (line.find(mark) != std::string::npos) {
@@ -249,6 +282,7 @@ Parsed parse(const std::string & abc) {
                     if (field.rfind("K:", 0) == 0) {
                         s.key = trim(field.substr(2));
                         bar_accidentals.clear();
+                        note_key(active, s);
                     } else if (field.rfind("M:", 0) == 0) {
                         throw std::invalid_argument("inline meter changes are not supported");
                     }

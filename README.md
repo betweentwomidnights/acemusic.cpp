@@ -103,6 +103,20 @@ For pre-encoded audio, supply raw little-endian `int32` tokens and `float32` lat
 
 The LM visits layers 0–7, 8–15 twice, then 16–23. The core uses orthogonal injection of the first projected write on both visits. Every visit owns its own causal convolution and delta-rule state or attention KV cache. The two 24-layer causal text towers share the graph implementation and reset state between encoders. The music head evaluates only the code rows and two stop rows. Sampling uses a frequency-based repetition penalty over recent stage history, temperature scaling, top-k and top-p in that order.
 
+The native generation driver reuses LM weights across sampling passes within a
+request, clears the causal state between passes, and releases the model before
+raw WAV encoding and DiT rendering.
+
+The Windows release CUDA backend is built with graph support. To enable
+single-token LM replay for the driver or HTTP server, set
+`ACEMUSIC_LM_CUDA_REPLAY=1`. For an integrated CUDA build, configure with
+`-DACEMUSIC_CUDA=ON -DGGML_CUDA_GRAPHS=ON`. Fixed-shape operations can replay.
+Attention still reads the exact F32 prefix, and changing ranges submit directly.
+The driver runs the raw encoders, conditioning, DiT and waveform workers with
+direct dispatch. Backends without the CUDA partition interface use regular
+decode. Set `GGML_CUDA_DISABLE_GRAPHS=1` to force direct dispatch with the same
+library, or `GGML_CUDA_PARTITION_STATS=1` to log per-plan capture and replay counts.
+
 ## Flow and decode
 
 Rerender a saved run without rerunning the LM or text encoders using the following commands. The final arguments to the flow binary are seed, step count and solver.
@@ -142,7 +156,9 @@ The last command checks a window boundary against a single PyTorch decode. The d
 
 ## CI and packaging
 
-The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA, Linux x64 and ARM64 with CPU and Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+The shared fork can call `.github/workflows/ggml-check.yml` with a GGML revision. Release dispatch builds Windows x64 with CUDA and Vulkan, Linux x64 and ARM64 with CPU and Vulkan, and Apple Silicon with Metal. A `v*` tag publishes packages and SHA-256 checksums. Dispatching on a branch builds preview artifacts. The Windows job reuses the attested CUDA backend across releases when the GGML revision, CUDA toolkit, MSVC toolset and builder script match. The release archives contain native binaries, the SDK, and the example score. Python is optional for source-tree reference tests and the original checkpoint conversion scripts.
+
+For gary4local on Windows, each release has `acemusic-vVERSION-windows-x64-core.zip`, `-cuda.zip`, `-vulkan.zip`, and `SHA256SUMS-windows-x64`. Extract the core and one backend into the same directory. The CUDA package needs the CUDA 12.8 runtime DLLs on `PATH`, which gary4local installs once for all its services. `acemusic-windows-x64.zip` is the standalone CUDA package with that runtime included.
 
 For gary4local on Linux, each architecture has `acemusic-vVERSION-PLATFORM-core.zip`, `acemusic-vVERSION-PLATFORM-vulkan.zip`, and `SHA256SUMS-PLATFORM`. Extract the two archives into the same directory and start `bin/acemusic-server`. The Vulkan plugin uses the system Vulkan loader and driver. The standalone CPU and Linux x64 Vulkan tarballs are also available.
 
@@ -160,10 +176,11 @@ Run `bin/acemusic-server --models models`. For a source build, pass the CMake bi
 |---|---|
 | `POST /generate` | `prompt`, duration controls below, optional `lyrics`, `seed`, `key`, `bpm`, `abc` or `abc_prefix` |
 | `POST /transcribe` | Base64 WAV `audio_data`. Returns ABC, events and MIDI through polling. |
+| `POST /score/transform` | `abc` and `op`, plus `semitones` for `transpose`. Answers at once, without a job. |
 | `POST /plan` | `prompt`, optional duration controls and `abc_prefix` |
 | `POST /cover` | `prompt`, base64 WAV `audio_data`, optional duration controls |
 | `POST /continue` | `prompt`, total duration controls, base64 WAV `audio_data`. Defaults to score continuation. |
-| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. `progress` is the overall integer percentage, and `stage`, `step`, and `total_steps` describe the current phase. A zero total means that phase has no counter. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, and `meta`. |
+| `GET /poll_status/<id>?consume=1` | Poll using the returned `session_id`. `progress` is the overall integer percentage, and `stage`, `step`, and `total_steps` describe the current phase. A zero total means that phase has no counter. Completed renders contain base64 `audio_data`, `audio_format`, `abc`, `rendered_abc`, `midi_files`, and `meta`. |
 | `POST /cancel/<id>` | Mark the job cancelled and terminate the worker process tree if running. |
 
 Send `target_duration` and `max_duration` together as seconds to give the model a target and a separate hard ceiling. Model output can finish earlier or later than the target. Both values must be between 0.08 and 600 seconds, and the target must be at or below the ceiling. For either Continue method, both values are total output seconds including the source. The target must extend past the source. For instance, a 22.5-second source with a target of 34 seconds and a ceiling of 48 seconds asks for about 11.5 seconds of new material and allows up to 25.5.
@@ -181,6 +198,10 @@ For a completed WAV, `meta.duration` is the actual audio length in seconds. `met
 Polls for active, cancelled, failed, or non-audio jobs use the existing status fields. `/props` advertises the new contract with `separate_duration_limits: true`.
 
 Send `generate_score: true` for Flash to write a score. With `bpm` or `key` set, the driver supplies an ABC header before sampling and checks the resulting score before rendering audio. Keys use a tonic and major or minor, such as `D minor`. Send `meter` and `meter_denominator` for a signature such as 6/8. `/props` reports this feature as `validated_score_planning`. These controls guide the audio synthesis. Rendered note timing may still drift from the score.
+
+A completed render that has a two-voice score also returns it as MIDI. `midi_files` holds base64 `transcription.mid`, `melody.mid`, `melody_vocal.mid`, `melody_instrumental.mid` and, when the score has chord symbols, `chords.mid`. `midi_data` is the same file as `transcription.mid`. Flash often plans past the duration limit, so `rendered_abc` and the MIDI stop at the last bar the audio covers while `abc` keeps the whole plan. `/transcribe` returns the same MIDI lanes. A score outside the two-voice dialect still renders, and its response leaves these fields out. So does a render with no score, such as an audio continuation.
+
+`POST /score/transform` applies one quick edit to a score and returns the new `abc` with `changed`, `bars` and `bpm`. `op` is one of `half_time`, `double_time`, `transpose`, `melody_to_instrument`, `swap_lanes` and `drop_chords`. `transpose` takes whole `semitones` from -24 to 24. `/health` and `/props` list the available edits as `score_transforms`. No model is loaded, so it answers while a render runs.
 
 Configure score transcription with `--transcriber` and `--transcription-model`. For raw audio continuation, configure `--semantic-model`, `--vae-encoder`, `--vae` and `--translator` at startup. Send `continuation_method` set to `audio` with base64 WAV `audio_data`. The server uses the same 200 ms early handoff and restores the opening by default. Response metadata reports the full token prefix as `audio_prefix_frames` and the fixed waveform prefix as `flow_prefix_frames` (40 ms per frame). Send `gain_match` set to `false` to keep the source level, `crossfade_ms` to change the 30 ms crossfade, or `keep_reconstructed_opening` set to `true` to audition the encoded reconstruction.
 
