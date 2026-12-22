@@ -59,12 +59,12 @@ class FlashFlow : private FlashGraph {
   public:
     static constexpr int max_frames = 768;
 
-    // Without a choice, Metal multiplies in mixed precision and other backends in FP32.
+    // Without a choice, GPUs multiply in mixed precision and the CPU in FP32.
     explicit FlashFlow(const char *path, std::optional<bool> mixed_precision = {})
         : FlashGraph(path, 4096, true, true), frames(0) {
-        const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(model.backend()));
-        const bool metal = reg && std::string(ggml_backend_reg_name(reg)) == "MTL";
-        mixed = mixed_precision.value_or(metal);
+        const auto device = ggml_backend_get_device(model.backend());
+        const bool cpu = !device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU;
+        mixed = mixed_precision.value_or(!cpu);
     }
 
     void prepare(const Floats &text, const Floats &music) {

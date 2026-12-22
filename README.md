@@ -119,7 +119,7 @@ library, or `GGML_CUDA_PARTITION_STATS=1` to log per-plan capture and replay cou
 
 On Vulkan the decode graph is built once per 128 tokens and reused, with the same
 tokens as a graph built for each one. `ACEMUSIC_LM_GRAPH_REUSE=0` turns this off,
-and `1` turns it on for Metal, where it is untested.
+and `1` turns it on for Metal, where it made no difference to the speed on an M4.
 
 ## Flow and decode
 
@@ -130,7 +130,7 @@ build-cuda/bin/Release/acemusic-flow.exe models/dit.gguf runs/jazz runs/jazz/lat
 build-cuda/bin/Release/acemusic-decode.exe models/decoder.gguf runs/jazz/latent.f32 runs/jazz/output.wav
 ```
 
-The driver defaults to `--solver ab3 --steps 15`. AB3 starts with a midpoint evaluation and takes 16 network evaluations per window. Euler uses one evaluation per step. Both use shift 1 and unit guidance. The network alternates scan direction in the delta layers, applies bidirectional attention and refines the audio rows in layers 18 through 23. The flow executable uses FP32 matrix arithmetic, except on Metal, and defaults GGML_CUDA_TF32 to zero for numerical stability.
+The driver defaults to `--solver ab3 --steps 15`. AB3 starts with a midpoint evaluation and takes 16 network evaluations per window. Euler uses one evaluation per step. Both use shift 1 and unit guidance. The network alternates scan direction in the delta layers, applies bidirectional attention and refines the audio rows in layers 18 through 23. The flow executable multiplies in mixed precision on GPUs and in FP32 on the CPU.
 
 Offline renders without an encoded audio opening start with up to 768 music
 frames (30.72 seconds) in the first DiT window. Later windows add up to 512
@@ -143,12 +143,11 @@ Set `ACEMUSIC_DIT_OPENING_FRAMES=256` on the CLI or native server to use a
 256-frame opening for renders without an encoded audio opening. `768`
 explicitly selects the default.
 
-`ACEMUSIC_DIT_PRECISION=mixed` multiplies FP16 operands (TF32 on CUDA) and still
-sums in FP32. On an RTX 5070 Laptop GPU the DiT runs about three times as fast on
-Vulkan and 1.7 times as fast on CUDA, and on an M4 1.6 to 1.9 times as fast. The
-latents change by 60 dB or more below the signal. Metal uses `mixed` by default,
-where it passed a listening test. Other backends default to `f32`, and either value
-overrides the default.
+On GPUs the DiT multiplies FP16 operands (TF32 on CUDA) and sums in FP32. On an
+RTX 5070 Laptop GPU the DiT runs about three times as fast on Vulkan and 1.7 times
+as fast on CUDA, and on an M4 1.6 to 1.9 times as fast. The latents change by 60
+dB or more below the signal. `ACEMUSIC_DIT_PRECISION=f32` restores FP32
+multiplication and turns TF32 off on CUDA. `mixed` is the GPU default.
 
 On single-configuration Linux builds use `build/bin/acemusic-flow` and `build/bin/acemusic-decode`. Decoder input is headerless little-endian float32, time-major with 128 values per frame at 25 Hz. Each frame produces 1920 stereo samples at 48 kHz. The decoder runs in windows with 18 frames of overlap, exactly its receptive field. A window is 48 to 128 frames long, the longest whose workspace fits in a quarter of the device's free memory. `ACEMUSIC_DECODE_WINDOW` sets a length, a multiple of 16. On the CPU a windowed decode is bit-identical to a single pass. GPU backends convolve in FP16 and round differently at other window lengths, around 50 dB below the signal. Convolutions run through GGML's direct operator, without an im2col matrix. Each transposed convolution runs as one convolution with an output channel per phase, without inserted zeros. The final 7×7 kernel runs in groups of two rows. The centered inverse STFT runs on a CPU thread while the device computes the next window. Output is signed 16-bit PCM. If either channel exceeds full scale, one shared gain reduces the stereo peak to 0.98 before quantization.
 

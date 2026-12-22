@@ -19,14 +19,14 @@ std::vector<float> acemusic::render_flow(const std::string& model, Floats text,
         throw std::runtime_error("ACEMUSIC_DIT_PRECISION must be f32 or mixed");
     // Unset leaves the choice to the backend, which is known once the model loads.
     const auto requested = precision ? std::optional<bool>(mixed) : std::nullopt;
-    // CUDA reads this when the model loads. TF32 rounding compounds across flow steps, so only
-    // mixed precision asks for it. Respect a value that was set before the first render.
+    // CUDA reads this when the model loads. f32 turns TF32 off, since its rounding compounds
+    // across flow steps. Respect a value that was set before the first render.
     static const bool tf32_override = std::getenv("GGML_CUDA_TF32") != nullptr;
     if (!tf32_override) {
 #ifdef _WIN32
-        _putenv_s("GGML_CUDA_TF32", mixed ? "1" : "0");
+        _putenv_s("GGML_CUDA_TF32", requested.value_or(true) ? "1" : "0");
 #else
-        setenv("GGML_CUDA_TF32", mixed ? "1" : "0", 1);
+        setenv("GGML_CUDA_TF32", requested.value_or(true) ? "1" : "0", 1);
 #endif
     }
     FlashFlow flow(model.c_str(), requested);
