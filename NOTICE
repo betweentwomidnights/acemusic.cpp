@@ -1,3 +1,7 @@
 ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
 
 Modified by thepatch for acemusic.cpp. The GGUF files convert the original checkpoint into new tensor names, layouts and storage types. The model has not been fine-tuned.
+
+The decoder graph layout in src/decoder.h (time-major activations, fused snake
+activations and interleaving convolution phases through a view) follows
+ServeurpersoCom/acemusic.cpp, MIT License, Copyright (c) 2023-2026 The acemusic.cpp authors.
