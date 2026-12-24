@@ -38,6 +38,14 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 set --
+if [ "$(uname -s)" = Darwin ]; then
+    # Without a target the build only runs on the runner's macOS or newer. 13.3 is
+    # gary4local's minimum. Using a newer API without an @available check is an error.
+    macos_target=13.3
+    availability=-Werror=unguarded-availability-new
+    set -- -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_target" -DCMAKE_C_FLAGS="$availability" \
+        -DCMAKE_CXX_FLAGS="$availability" -DCMAKE_OBJC_FLAGS="$availability"
+fi
 if [ -n "$split_version" ]; then
     [ "$(uname -s)" = Linux ] && [ "$vulkan" = ON ] || fail "split packages require Linux and Vulkan"
     set -- -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON
@@ -55,6 +63,23 @@ bash models.sh --dry-run --out "$build/models-plan" >/dev/null
 cp README.md LICENSE NOTICE models.sh "$package/"
 cp ggml/LICENSE "$package/GGML-LICENSE"
 cp -R examples "$package/"
+
+# Every Mach-O must load on the oldest supported macOS, which no hosted runner has.
+if [ "$(uname -s)" = Darwin ]; then
+    for f in "$package"/bin/acemusic-* "$package"/lib/*.dylib; do
+        minimum="$(vtool -show-build "$f" | awk '$1 == "minos" {print $2}')"
+        [ "$minimum" = "$macos_target" ] || fail "$f needs macOS ${minimum:-unknown}, not $macos_target"
+    done
+    # Metal's macOS 15 classes must be weak imports, or dyld refuses to load the backend.
+    if [ "$metal" = ON ]; then
+        residency="$(nm -m "$package/lib/libggml-metal.dylib" | grep '_OBJC_CLASS_\$_MTLResidencySetDescriptor' || true)"
+        case "$residency" in
+            ''|*"weak external"*) ;;
+            *) fail "MTLResidencySetDescriptor is not a weak import: $residency" ;;
+        esac
+    fi
+    echo "every binary runs on macOS $macos_target or newer"
+fi
 
 # Sign every Mach-O the package holds: bin/acemusic-* and every lib/*.dylib,
 # ggml's included. Symlinks share their target's signature. Hardened runtime
