@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(acemusic_cpp VERSION 0.1.12 LANGUAGES C CXX)
+project(acemusic_cpp VERSION 0.1.13 LANGUAGES C CXX)
 include(CTest)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
@@ -39,7 +39,7 @@ set_target_properties(acemusic PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1
 
 add_executable(acemusic-decode src/decode.cpp)
 target_link_libraries(acemusic-decode PRIVATE acemusic-render)
-add_library(acemusic-abc STATIC src/abc_score.cpp src/score_midi.cpp src/score_transform.cpp)
+add_library(acemusic-abc STATIC src/abc_score.cpp src/score_midi.cpp src/score_transform.cpp src/rephrase.cpp)
 target_include_directories(acemusic-abc PUBLIC src)
 add_executable(acemusic-score src/score.cpp)
 target_link_libraries(acemusic-score PRIVATE acemusic-abc)

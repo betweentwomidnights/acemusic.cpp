@@ -38,7 +38,7 @@ constexpr size_t max_transform_bytes = 1024 * 1024;
 
 // Listed by /health and /props, so an editor offers only what this server applies.
 constexpr const char* score_transforms[] = {"half_time", "double_time", "transpose",
-                                            "melody_to_instrument", "swap_lanes", "drop_chords"};
+                                            "melody_to_instrument", "swap_lanes", "drop_chords", "rephrase_6_8"};
 
 Json parse(const std::string& text) {
     return Json(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
@@ -236,7 +236,8 @@ void transform_score(const httplib::Request& request, httplib::Response& respons
         else if (op == "melody_to_instrument") result = acemusic::move_abc_melody_to_instrument(abc);
         else if (op == "swap_lanes") result = acemusic::swap_abc_lanes(abc);
         else if (op == "drop_chords") result = acemusic::drop_abc_chords(abc);
-        else throw std::invalid_argument("op must be half_time, double_time, transpose, melody_to_instrument, swap_lanes, or drop_chords");
+        else if (op == "rephrase_6_8") result = acemusic::rephrase_abc_6_8(abc);
+        else throw std::invalid_argument("unsupported score transform; see score_transforms on /health");
         summary = acemusic::summarize_abc(result);
     } catch (const std::exception& error) {
         fail(response, 400, error.what());

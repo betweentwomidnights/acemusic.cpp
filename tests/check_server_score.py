@@ -32,7 +32,7 @@ try:
             time.sleep(.1)
     else:
         raise SystemExit("server did not start")
-    ops = ["half_time", "double_time", "transpose", "melody_to_instrument", "swap_lanes", "drop_chords"]
+    ops = ["half_time", "double_time", "transpose", "melody_to_instrument", "swap_lanes", "drop_chords", "rephrase_6_8"]
     assert status == 200 and health["status"] == "ok" and health["score_transforms"] == ops
     props = call("/props")[1]
     assert props["score_transforms"] == ops and "/score/transform" in props["routes"]
@@ -42,7 +42,11 @@ try:
     for op in ops:
         status, reply = call("/score/transform", {"abc": score, "op": op, "semitones": 2})
         assert status == 200 and reply["success"] and reply["changed"] and reply["bars"] == 1, (op, reply)
-        assert reply["bpm"] == {"half_time": 60.25, "double_time": 241}.get(op, 120.5), (op, reply)
+        assert reply["bpm"] == {"half_time": 60.25, "double_time": 241, "rephrase_6_8": 90.375}.get(op, 120.5), (op, reply)
+        if op == "rephrase_6_8":
+            assert "M:6/8\n" in reply["abc"]
+            status, unchanged = call("/score/transform", {"abc": reply["abc"], "op": op})
+            assert status == 200 and not unchanged["changed"] and unchanged["abc"] == reply["abc"]
     for body in ({"op": "transpose"}, {"abc": score, "op": "reverse"}, {"abc": score, "op": "transpose"},
                  {"abc": score, "op": "transpose", "semitones": 1.5}, {"abc": "X:1\n", "op": "drop_chords"}):
         status, reply = call("/score/transform", body)
