@@ -62,6 +62,132 @@ int main() {
     check(acemusic::scale_abc_tempo(score("C", "118", "z32|", "z32|"), 112.0 / 118.0),
           score("C", "112", "z32|", "z32|"));
 
+    // Keep the two voices and cross-bar tie, including a short chorus bar
+    // in 3/4. The tempo compensates for the change in total score ticks.
+    const auto mixed = score("Cm", "120",
+        "\"Cm\"=g8=g8=f8^d4=g4-|\nM:3/4\n\"Fm7\"=g24|",
+        "Z|\nM:3/4\nZ|");
+    const auto compound = acemusic::rephrase_abc_6_8(mixed);
+    assert(compound.find("M:6/8\n") != std::string::npos);
+    assert(compound.find("Q:1/4=102.857143\n") != std::string::npos);
+    assert(compound.find("\"Cm\"=g4=g2 =f2_e2=g2-|\n\"Fm7\"=g12|") != std::string::npos);
+    assert(compound.find("M:3/4") == std::string::npos);
+    assert(acemusic::rephrase_abc_6_8(compound) == compound);
+    auto mislabelled = mixed;
+    mislabelled.replace(mislabelled.find("M:4/4"), 5, "M:6/8");
+    assert(acemusic::rephrase_abc_6_8(mislabelled) == compound);
+    auto odd = score("C", "120", "z28|", "z28|");
+    odd.replace(odd.find("M:4/4"), 5, "M:7/8");
+    assert(rejects([&] { return acemusic::rephrase_abc_6_8(odd); }));
+    assert(rejects([&] { return acemusic::rephrase_abc_6_8(score("C", "120", "Z4097|", "Z4097|")); }));
+
+    // A pickup fills out to a bar with rests. The full bars set the tempo, so
+    // they last as long as they did, however short the score is.
+    const auto pickup = [](const std::string & meter, const std::string & vocal, const std::string & bars) {
+        auto text = score("Am", "120", vocal + "\nM:" + meter + "\n" + bars, "z4|\nM:" + meter + "\nZ2|");
+        return text.replace(text.find("M:4/4"), 5, "M:1/8");
+    };
+    const auto led = acemusic::rephrase_abc_6_8(pickup("4/4", "=e4-|", "=e16=c16|=A32|"));
+    assert(led.find("Q:1/4=90\n") != std::string::npos && led.find("M:6/8\n") != std::string::npos);
+    assert(led.find("M:1/8") == std::string::npos && led.find("M:4/4") == std::string::npos);
+    assert(acemusic::rephrase_abc_6_8(led) == led);
+
+    // 6/8 to 4/4 spreads each dotted quarter over two quarters. The usual
+    // rhythms come back as they were, chords and ties included.
+    const std::string rhythms[][2] = {
+        {"\"Cm\"=c8=d8\"Fm\"=f8=g8|", "\"Cm\"=c4=d4\"Fm\"=f4=g4|"},
+        {"=c16=d16|", "=c8=d8|"},
+        {"=c4=d4=e4=f4=g4=a4=b4=c'4|", "=c2=d2=e2=f2=g2=a2=b2=c'2|"},
+        {"=c4=d4=e8=f16|", "=c2=d2=e4=f8|"},
+        {"=c8=d8=e16-|=e16=c16|", "=c4=d4=e8-|=e8=c8|"},
+    };
+    for (const auto & rhythm : rhythms) {
+        const auto straight = score("Cm", "120", rhythm[0], rhythm[0].find("-|") == std::string::npos ? "Z1|" : "Z2|");
+        const auto there = acemusic::rephrase_abc_6_8(straight);
+        const auto back = acemusic::rephrase_abc_4_4(there);
+        assert(there.find("Q:1/4=90\n") != std::string::npos);
+        assert(back.find("M:4/4\n") != std::string::npos && back.find("Q:1/4=120\n") != std::string::npos);
+        assert(back.find("L:1/16\n") != std::string::npos && back.find("\n" + rhythm[1] + "\n") != std::string::npos);
+        assert(acemusic::rephrase_abc_6_8(back) == there);
+        assert(acemusic::rephrase_abc_4_4(back) == back && acemusic::rephrase_abc_4_4(straight) == straight);
+    }
+    const auto jig = [](const std::string & bars) {
+        auto text = score("C", "90", bars, "Z1|");
+        return text.replace(text.find("M:4/4"), 5, "M:6/8");
+    };
+    assert(acemusic::rephrase_abc_4_4(jig("=c8=d4=e4=f8|")).find("=c4=d4=e2=f6|") != std::string::npos);
+    assert(acemusic::rephrase_abc_4_4(jig("=c12=d12|")).find("=c8=d8|") != std::string::npos);
+    const auto led_back = acemusic::rephrase_abc_4_4(pickup("6/8", "=e4|", "=e24|=A24|"));
+    assert(led_back.find("Q:1/4=160\n") != std::string::npos && led_back.find("M:1/8") == std::string::npos);
+    // A waltz has no dotted-quarter beats to straighten.
+    auto waltz = jig("=c24|");
+    waltz.replace(waltz.find("M:6/8"), 5, "M:3/4");
+    assert(rejects([&] { return acemusic::rephrase_abc_4_4(waltz); }));
+
+    // 4/4 to 7/8: each bar becomes 4/4 then 3/4 at twice the tempo. The first
+    // three beats keep their length and the fourth is halved. Ins, where Vocal
+    // plays, gives way to a 2+2+3 backing on the chord roots.
+    const auto seven = acemusic::rephrase_abc_7_8(score("Cm", "100",
+        "\"Cm\"=c8=d8_e8=f4=g4|\"Fm7/Eb\"=f16-\"Bb\"=f16-|\"Cm\"=f8z24|",
+        "=c32|Z2|"));
+    const auto body = [](const std::string & text) { return text.substr(text.find("% ")); };
+    assert(seven.find("L:1/16\nM:4/4\nK:Cm\nQ:1/4=200\n") != std::string::npos);
+    check(body(seven),
+        "% verse\n"
+        "V: Vocal\n\"Cm\"=c8=d8|\nV: Ins\n=C4=c4=C4=c4|\n"
+        "V: Vocal\nM:3/4\n_e8=f2=g2|\nV: Ins\nM:3/4\n=C4=c4=c4|\n"
+        "V: Vocal\nM:4/4\n\"Fm7/Eb\"=f16-|\nV: Ins\nM:4/4\n_E4_e4_E4_e4|\n"
+        "V: Vocal\nM:3/4\n\"Bb\"=f12-|\nV: Ins\nM:3/4\n_B,4_B4_B4|\n"
+        "V: Vocal\nM:4/4\n\"Cm\"=f8z8|\nV: Ins\nM:4/4\n=C4=c4=C4=c4|\n"
+        "V: Vocal\nM:3/4\nZ|\nV: Ins\nM:3/4\n=C4=c4=c4|\n");
+    assert(acemusic::rephrase_abc_7_8(seven) == seven);
+    // Where Vocal rests, the Ins melody moves there, and a note held across
+    // those bars stays one note. With no chords, the key names the root.
+    const auto moved = acemusic::rephrase_abc_7_8(score("Am", "100", "Z2|=c32|", "=e32-|=e32-|=e32|"));
+    check(body(moved),
+        "% verse\n"
+        "V: Vocal\n=e16-|\nV: Ins\n=A,4=A4=A,4=A4|\n"
+        "V: Vocal\nM:3/4\n=e12-|\nV: Ins\nM:3/4\n=A,4=A4=A4|\n"
+        "V: Vocal\nM:4/4\n=e16-|\nV: Ins\nM:4/4\n=A,4=A4=A,4=A4|\n"
+        "V: Vocal\nM:3/4\n=e12|\nV: Ins\nM:3/4\n=A,4=A4=A4|\n"
+        "V: Vocal\nM:4/4\n=c16-|\nV: Ins\nM:4/4\n=A,4=A4=A,4=A4|\n"
+        "V: Vocal\nM:3/4\n=c12|\nV: Ins\nM:3/4\n=A,4=A4=A4|\n");
+    // Bars already in 7/8 are only respelled, a pickup lands at the end of a
+    // bar, and labels and key changes keep their places.
+    auto sevens = score("C", "100", "=c8=d8=e12|", "Z1|");
+    check(body(acemusic::rephrase_abc_7_8(sevens.replace(sevens.find("M:4/4"), 5, "M:7/8"))),
+        "% verse\nV: Vocal\n=c8=d8|\nV: Ins\n=C4=c4=C4=c4|\nV: Vocal\nM:3/4\n=e12|\nV: Ins\nM:3/4\n=C4=c4=c4|\n");
+    const auto upbeat = acemusic::rephrase_abc_7_8(pickup("4/4", "=e4|", "=c32|\n% chorus\nK:G\n[K:D]=d32|"));
+    assert(upbeat.find("L:1/16\nM:4/4\n") != std::string::npos);
+    assert(upbeat.find("V: Vocal\nM:3/4\nz8z2=e2|\n") != std::string::npos);
+    assert(upbeat.find("% chorus\nV: Vocal\nM:4/4\nK:G\n[K:D]=d16-|\n") != std::string::npos);
+    assert(upbeat.find("% chorus") == upbeat.rfind("% chorus") && upbeat.find("% verse") == upbeat.rfind("% verse"));
+    // Fast edges in the squeezed beat all survive, on a finer grid.
+    const auto rapid = acemusic::rephrase_abc_7_8(score("C", "100", "z24=c1=d1=e1=f1=g1=a1=b1=c'1|", "Z1|"));
+    assert(rapid.find("L:1/32\n") != std::string::npos && rapid.find("z16=c=d=e=f=g=a=b=c'|") != std::string::npos);
+    assert(rejects([&] { return acemusic::rephrase_abc_7_8(waltz); }));
+    assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "201", "Z1|", "Z1|")); }));  // past 400 written
+    assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "100", "Z2049|", "Z2049|")); }));
+    assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "100", "=c32|\nw:la", "Z1|")); }));
+
+    // The 6/8 backing marks both beats and leaves meter and tempo alone.
+    auto lilt = score("Am", "90", "\"Am\"=c12=d12|\"F\"z12\"G\"z12|\"Am\"=e24|", "Z1|=a24|=g24|");
+    lilt.replace(lilt.find("M:4/4"), 5, "M:6/8");
+    const auto backed = acemusic::backing_abc_6_8(lilt);
+    assert(backed.find("L:1/16\nM:6/8\nK:Am\nQ:1/4=90\n") != std::string::npos);
+    check(body(backed),
+        "% verse\n"
+        "V: Vocal\n\"Am\"=c6 =d6|\"F\"=a6- \"G\"=a6|\"Am\"=e12|\n"
+        "V: Ins\n=A,2=A2=A2 =A,2=A2=A2|=F2=f2=f2 =G2=g2=g2|=A,2=A2=A2 =A,2=A2=A2|\n");
+    assert(acemusic::backing_abc_6_8(backed) == backed);
+    // New chords bring a new backing, and the old one is not taken for a melody.
+    auto unsung = score("Am", "90", "\"Am\"z24|", "Z1|");
+    unsung.replace(unsung.find("M:4/4"), 5, "M:6/8");
+    auto rechorded = acemusic::backing_abc_6_8(unsung);
+    rechorded.replace(rechorded.find("\"Am\""), 4, "\"Dm\"");
+    assert(acemusic::backing_abc_6_8(rechorded).find("V: Vocal\n\"Dm\"z12|\nV: Ins\n=D2=d2=d2 =D2=d2=d2|\n") != std::string::npos);
+    assert(rejects([&] { return acemusic::backing_abc_6_8(source); }));
+
     // Up a whole tone: E flat major becomes F major, and so do its chords.
     check(acemusic::transpose_abc(source, 2), score("F", "100",
         "\"F\"=f8=g8=a16-|\"Dm\"=a16z16|",
