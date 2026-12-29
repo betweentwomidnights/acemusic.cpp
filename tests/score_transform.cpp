@@ -6,8 +6,10 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -76,8 +78,8 @@ int main() {
     auto mislabelled = mixed;
     mislabelled.replace(mislabelled.find("M:4/4"), 5, "M:6/8");
     assert(acemusic::rephrase_abc_6_8(mislabelled) == compound);
-    auto odd = score("C", "120", "z28|", "z28|");
-    odd.replace(odd.find("M:4/4"), 5, "M:7/8");
+    auto odd = score("C", "120", "z40|", "z40|");
+    odd.replace(odd.find("M:4/4"), 5, "M:5/4");
     assert(rejects([&] { return acemusic::rephrase_abc_6_8(odd); }));
     assert(rejects([&] { return acemusic::rephrase_abc_6_8(score("C", "120", "Z4097|", "Z4097|")); }));
 
@@ -119,10 +121,19 @@ int main() {
     assert(acemusic::rephrase_abc_4_4(jig("=c12=d12|")).find("=c8=d8|") != std::string::npos);
     const auto led_back = acemusic::rephrase_abc_4_4(pickup("6/8", "=e4|", "=e24|=A24|"));
     assert(led_back.find("Q:1/4=160\n") != std::string::npos && led_back.find("M:1/8") == std::string::npos);
-    // A waltz has no dotted-quarter beats to straighten.
-    auto waltz = jig("=c24|");
-    waltz.replace(waltz.find("M:6/8"), 5, "M:3/4");
-    assert(rejects([&] { return acemusic::rephrase_abc_4_4(waltz); }));
+    // 3/4 to 4/4 holds the last beat for two, at the same tempo. A pickup still
+    // leads into the first full bar.
+    const auto waltz = [&](const std::string & bars) {
+        auto text = jig(bars);
+        return text.replace(text.find("M:6/8"), 5, "M:3/4");
+    };
+    const auto held = acemusic::rephrase_abc_4_4(waltz("\"C\"=c8=d8\"G\"=e4=f4|"));
+    assert(held.find("M:4/4\n") != std::string::npos && held.find("Q:1/4=90\n") != std::string::npos);
+    assert(held.find("\"C\"=c4=d4\"G\"=e4=f4|") != std::string::npos);
+    const auto led_waltz = acemusic::rephrase_abc_4_4(pickup("3/4", "=e4|", "=e24|=A24|"));
+    assert(led_waltz.find("M:1/8") == std::string::npos && led_waltz.find("Q:1/4=120\n") != std::string::npos);
+    assert(led_waltz.find("z12=e4|") != std::string::npos && led_waltz.find("=e16|=A16|") != std::string::npos);
+    assert(rejects([&] { return acemusic::rephrase_abc_4_4(score("C", "90", "M:5/4\n=c32=d8|", "M:5/4\nZ1|")); }));
 
     // 4/4 to 7/8: each bar becomes 4/4 then 3/4 at twice the tempo. The first
     // three beats keep their length and the fourth is halved. Ins, where Vocal
@@ -165,10 +176,62 @@ int main() {
     // Fast edges in the squeezed beat all survive, on a finer grid.
     const auto rapid = acemusic::rephrase_abc_7_8(score("C", "100", "z24=c1=d1=e1=f1=g1=a1=b1=c'1|", "Z1|"));
     assert(rapid.find("L:1/32\n") != std::string::npos && rapid.find("z16=c=d=e=f=g=a=b=c'|") != std::string::npos);
-    assert(rejects([&] { return acemusic::rephrase_abc_7_8(waltz); }));
+    // 3/4 holds its last beat for three eighths, and 6/8 goes by way of 4/4.
+    check(body(acemusic::rephrase_abc_7_8(waltz("=c8=d8=e4=f4|"))),
+        "% verse\nV: Vocal\n=c8=d8|\nV: Ins\n=C4=c4=C4=c4|\nV: Vocal\nM:3/4\n=e6=f6|\nV: Ins\nM:3/4\n=C4=c4=c4|\n");
+    assert(acemusic::rephrase_abc_7_8(jig("=c12=d12|")) ==
+           acemusic::rephrase_abc_7_8(acemusic::rephrase_abc_4_4(jig("=c12=d12|"))));
+    assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "100", "M:5/4\n=c32=d8|", "M:5/4\nZ1|")); }));
+    // ACE Music only keeps to seven at a whole tempo.
+    assert(acemusic::rephrase_abc_7_8(score("C", "119.7", "Z1|", "Z1|")).find("Q:1/4=239\n") != std::string::npos);
     assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "201", "Z1|", "Z1|")); }));  // past 400 written
     assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "100", "Z2049|", "Z2049|")); }));
     assert(rejects([&] { return acemusic::rephrase_abc_7_8(score("C", "100", "=c32|\nw:la", "Z1|")); }));
+
+    // SheetSage2 bars a song in seven in 3/4 or 4/4, with the notes where they
+    // were played. Rephrased in 7/8, only the barlines move, whichever meter it
+    // was given. `extra` puts a beat too many in the twelfth bar.
+    const auto transcribed = [](int meter, bool extra) {
+        const std::string phrase[4][7] = {{"=c", "=c", "=c", "=c", "=e", "=g", "=e"}, {"=f", "=a", "=a", "=g", "=g", "=f", "=A"},
+                                          {"=A", "=A", "=c", "=A", "=A", "=e", "=d"}, {"=G", "=B", "=B", "=B", "=B", "=d", "=g"}};
+        const std::string chords[4] = {"C", "F", "Am", "G"};
+        std::vector<std::string> notes, marks;  // one per eighth
+        for (int bar = 0; bar < 24; ++bar)
+            for (int i = 0; i < 7; ++i) {
+                notes.push_back(phrase[bar % 4][i] + "2");
+                marks.push_back(i ? "" : "\"" + chords[bar % 4] + "\"");
+                if (extra && bar == 11 && i == 6) notes.insert(notes.end(), 2, "z2"), marks.insert(marks.end(), 2, "");
+            }
+        while (notes.size() % (2 * meter)) notes.push_back("z2"), marks.push_back("");
+        std::string text = "X:1\nM:" + std::to_string(meter) + "/4\nL:1/16\nQ:1/4=120\nK:C\n% verse\nV: Vocal\n", rests;
+        for (std::size_t i = 0; i < notes.size(); ++i) {
+            text += marks[i] + notes[i];
+            if ((i + 1) % (2 * meter) == 0) text += "|", rests += "Z|";
+        }
+        return text + "\nV: Ins\n" + rests + "\n";
+    };
+    const auto true_bars = acemusic::rephrase_abc_7_8(transcribed(3, false));
+    assert(true_bars.find("Q:1/4=240\n") != std::string::npos);
+    assert(true_bars.find("V: Vocal\n\"C\"=c4=c4=c4=c4|\n") != std::string::npos);
+    assert(true_bars.find("V: Vocal\nM:3/4\n=B4=d4=g4|\n") != std::string::npos);
+    assert(acemusic::summarize_abc(true_bars).bars == 48 && acemusic::rephrase_abc_7_8(true_bars) == true_bars);
+    assert(acemusic::rephrase_abc_7_8(transcribed(4, false)) == true_bars);
+    std::istringstream slipped(acemusic::rephrase_abc_7_8(transcribed(3, true))), steady(true_bars);
+    std::string one, other;
+    int differ = 0;
+    while (std::getline(steady, other)) {
+        assert(std::getline(slipped, one));
+        differ += one != other;
+    }
+    assert(differ == 1 && !std::getline(slipped, one));  // the beat comes out of that bar alone
+    // Its other meters start from the same bars, with the last eighth held.
+    const auto squared = acemusic::rephrase_abc_4_4(transcribed(3, false));
+    assert(squared.find("Q:1/4=120\n") != std::string::npos && acemusic::summarize_abc(squared).bars == 24);
+    assert(squared.find("\"C\"=c2=c2=c2=c2=e2=g2=e4|\"F\"=f2=a2=a2=g2=g2=f2=A4|") != std::string::npos);
+    assert(body(acemusic::rephrase_abc_4_4(true_bars)).find("\"C\"=c2=c2=c2=c2=e2=g2=e4|") != std::string::npos);
+    assert(acemusic::summarize_abc(acemusic::rephrase_abc_4_4(true_bars)).bpm == 120);
+    assert(acemusic::rephrase_abc_6_8(transcribed(3, false)) == acemusic::rephrase_abc_6_8(squared));
+    assert(acemusic::rephrase_abc_4_4(transcribed(4, false)) == transcribed(4, false));
 
     // The 6/8 backing marks both beats and leaves meter and tempo alone.
     auto lilt = score("Am", "90", "\"Am\"=c12=d12|\"F\"z12\"G\"z12|\"Am\"=e24|", "Z1|=a24|=g24|");
