@@ -9,6 +9,12 @@ std::string transpose_abc(const std::string& score, int semitones);
 // Rephrase a 4/4 score in 6/8, or a 6/8 one in 4/4, over the same length.
 std::string rephrase_abc_6_8(const std::string& score);
 std::string rephrase_abc_4_4(const std::string& score);
+// Rephrase a 4/4 score in 7/8, squeezing the last beat of each bar into an
+// eighth. Each bar is written as 4/4 then 3/4 at twice the tempo, and Ins
+// becomes a 2+2+3 backing part.
+std::string rephrase_abc_7_8(const std::string& score);
+// Turns Ins into a backing part that marks the two beats of a 6/8 score.
+std::string backing_abc_6_8(const std::string& score);
 // Moves the Vocal lane's notes into Ins, trimming Ins around them.
 std::string move_abc_melody_to_instrument(const std::string& score);
 std::string swap_abc_lanes(const std::string& score);

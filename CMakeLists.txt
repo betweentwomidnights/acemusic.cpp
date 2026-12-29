@@ -39,7 +39,7 @@ set_target_properties(acemusic PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1
 
 add_executable(acemusic-decode src/decode.cpp)
 target_link_libraries(acemusic-decode PRIVATE acemusic-render)
-add_library(acemusic-abc STATIC src/abc_score.cpp src/score_midi.cpp src/score_transform.cpp src/rephrase.cpp)
+add_library(acemusic-abc STATIC src/abc_score.cpp src/score_midi.cpp src/score_transform.cpp src/rephrase.cpp src/backing.cpp)
 target_include_directories(acemusic-abc PUBLIC src)
 add_executable(acemusic-score src/score.cpp)
 target_link_libraries(acemusic-score PRIVATE acemusic-abc)

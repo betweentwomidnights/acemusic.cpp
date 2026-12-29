@@ -75,6 +75,10 @@ struct Parsed {
 // Throws std::invalid_argument on anything outside the dialect.
 Parsed parse(const std::string & abc, std::size_t max_bars = 0);
 
+// Pitch class of a leading root ("C", "Eb", "F#"), or -1; `length` is how many
+// characters it used.
+int root_pitch_class(const std::string & text, std::size_t & length);
+
 // Explicit spelling, as SheetSage2 writes it: flats in flat keys, sharps
 // otherwise, "=" on every natural.
 std::string spell(int pitch, const std::string & key);

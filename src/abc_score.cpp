@@ -372,6 +372,18 @@ Parsed parse(const std::string & abc, std::size_t max_bars) {
     return result;
 }
 
+int root_pitch_class(const std::string & text, std::size_t & length) {
+    static const std::string naturals = "C D EF G A B";
+    if (text.empty() || text[0] < 'A' || text[0] > 'G') return -1;
+    int pitch_class = static_cast<int>(naturals.find(text[0]));
+    length = 1;
+    if (text.size() > 1 && (text[1] == '#' || text[1] == 'b')) {
+        pitch_class += text[1] == '#' ? 1 : -1;
+        length = 2;
+    }
+    return ((pitch_class % 12) + 12) % 12;
+}
+
 std::string spell(int pitch, const std::string & key) {
     const auto accidentals = key_accidentals(key);
     const bool flats = std::find(accidentals.begin(), accidentals.end(), -1) != accidentals.end();
