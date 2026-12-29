@@ -6,7 +6,9 @@
 namespace acemusic {
 std::string scale_abc_tempo(const std::string& score, double factor);
 std::string transpose_abc(const std::string& score, int semitones);
+// Rephrase a 4/4 score in 6/8, or a 6/8 one in 4/4, over the same length.
 std::string rephrase_abc_6_8(const std::string& score);
+std::string rephrase_abc_4_4(const std::string& score);
 // Moves the Vocal lane's notes into Ins, trimming Ins around them.
 std::string move_abc_melody_to_instrument(const std::string& score);
 std::string swap_abc_lanes(const std::string& score);
